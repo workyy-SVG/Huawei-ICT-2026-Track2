@@ -1,0 +1,35 @@
+name: Sentinel tools and skill
+on:
+  push:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'skills/**'
+      - 'scripts/build-skill.mjs'
+      - 'package*.json'
+      - '.github/workflows/sentinel-tools.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: node scripts/build-skill.mjs
+      - name: Pack importable Skill
+        run: |
+          mkdir -p dist
+          cd skills
+          zip -r ../dist/upgrade-sentinel.zip upgrade-sentinel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentarts-skill
+          path: dist/upgrade-sentinel.zip
+          retention-days: 30

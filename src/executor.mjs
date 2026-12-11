@@ -1,0 +1,99 @@
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
+import { resolve, join } from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const execute = promisify(execFile);
+const digest = text => createHash('sha256').update(text).digest('hex');
+export const contract = Object.freeze({ id: 'contract-v1', rule: 'no-debugger', severity: 2, script: 'scripts/probe.js', source: 'src/ok.js', ignored: 'dist/probe.js' });
+const flat = normal => [{ ignores: ['dist/**'] }, { files: normal ? ['src/**/*.js', 'scripts/**/*.js'] : ['src/**/*.js'], rules: { 'no-debugger': 'error' } }];
+const configText = config => 'export default ' + JSON.stringify(config, null, 2) + ';\n';
+function id(value) { if (!/^[a-f0-9-]{36}$/.test(value ?? '')) throw new Error('Invalid task or run ID'); return value; }
+function ensureSnapshot(value) { if (!['baseline', 'candidate'].includes(value)) throw new Error('Unknown snapshot'); }
+export class Executor {
+  constructor(dataRoot = '.sentinel-data') { this.root = resolve(dataRoot); this.busy = new Set(); }
+  dir(taskId) { return join(this.root, id(taskId)); }
+  async manifest(taskId) { return JSON.parse(await readFile(join(this.dir(taskId), 'task.json'), 'utf8')); }
+  async inspectRepo({ repo_id = 'eslint-demo', scenario = 'injected-scope-loss' } = {}) {
+    if (repo_id !== 'eslint-demo' || !['injected-scope-loss', 'normal'].includes(scenario)) throw new Error('Only authorized demo scenarios are allowed');
+    const task_id = randomUUID(); const dir = this.dir(task_id);
+    for (const snapshot of ['baseline', 'candidate']) {
+      const base = join(dir, snapshot);
+      for (const folder of ['src', 'scripts', 'dist']) await mkdir(join(base, folder), { recursive: true });
+      await writeFile(join(base, 'package.json'), '{"private":true}');
+      await writeFile(join(base, 'src/ok.js'), 'const value = 1;\n');
+      await writeFile(join(base, 'scripts/probe.js'), 'debugger;\n');
+      await writeFile(join(base, 'dist/probe.js'), 'debugger;\n');
+      if (snapshot === 'baseline') await writeFile(join(base, '.eslintrc.json'), JSON.stringify({ root: true, parserOptions: { ecmaVersion: 2022 }, ignorePatterns: ['dist/**'], rules: { 'no-debugger': 'error' } }));
+      else await writeFile(join(base, 'eslint.config.mjs'), configText(flat(scenario === 'normal')));
+    }
+    const task = { task_id, repo_id, scenario, artificial_fault: scenario !== 'normal', contract, versions: { baseline: '8.57.1', candidate: '9.39.1' }, patch_attempts: 0 };
+    await writeFile(join(dir, 'task.json'), JSON.stringify(task, null, 2));
+    return { ...task, candidate_config: flat(scenario === 'normal'), expected_config_sha256: digest(configText(flat(scenario === 'normal'))) };
+  }
+  async exclusive(taskId, action) {
+    id(taskId); if (this.busy.has(taskId)) throw new Error('Task busy; retry after current operation');
+    this.busy.add(taskId); try { return await action(); } finally { this.busy.delete(taskId); }
+  }
+  async runChecks({ task_id, snapshot }) {
+    ensureSnapshot(snapshot);
+    return this.exclusive(task_id, async () => {
+      const task = await this.manifest(task_id); const cwd = join(this.dir(task_id), snapshot);
+      const pkg = snapshot === 'baseline' ? 'eslint8' : 'eslint9';
+      const cli = join(require.resolve(pkg + '/package.json'), '..', 'bin', 'eslint.js');
+      const results = {};
+      for (const [name, args] of Object.entries({ ci: [contract.source, '-f', 'json'], probe: [contract.script, '-f', 'json'], config: ['--print-config', contract.script], ignored: [contract.ignored, '-f', 'json'] })) {
+        try {
+          const r = await execute(process.execPath, [cli, ...args], { cwd, timeout: 20000, maxBuffer: 1024 * 1024, env: { ...process.env, ESLINT_USE_FLAT_CONFIG: snapshot === 'baseline' ? 'false' : 'true' } });
+          results[name] = { exit_code: 0, stdout: r.stdout, stderr: r.stderr };
+        } catch (e) {
+          results[name] = { exit_code: typeof e.code === 'number' ? e.code : null, stdout: e.stdout ?? '', stderr: e.stderr ?? '', error: e.message };
+        }
+      }
+      const run_id = randomUUID(); const record = { task_id, run_id, snapshot, contract_id: contract.id, scenario: task.scenario, artificial_fault: task.artificial_fault, timestamp: new Date().toISOString(), results };
+      try {
+        if (Object.values(results).some(r => ![0, 1].includes(r.exit_code)) || results.config.exit_code !== 0) throw new Error('Tool execution incomplete');
+        const probe = JSON.parse(results.probe.stdout); const ci = JSON.parse(results.ci.stdout); const ignored = JSON.parse(results.ignored.stdout); const config = JSON.parse(results.config.stdout);
+        if (probe.length !== 1 || ci.length !== 1 || ignored.length !== 1 || !config) throw new Error('Missing file processing evidence');
+        const script_ignored = probe[0].messages.some(m => m.ruleId === null && /ignored/i.test(m.message));
+        const script_rejected = probe[0].messages.some(m => m.ruleId === contract.rule && m.severity === contract.severity);
+        const ci_passed = results.ci.exit_code === 0 && ci[0].messages.length === 0;
+        const dist_ignored = ignored[0].messages.some(m => m.ruleId === null && /ignored/i.test(m.message));
+        const severity = config.rules?.[contract.rule]?.[0] ?? 0;
+        const difference = script_ignored ? 'file-ignored' : !severity ? 'rule-missing' : severity !== 2 ? 'rule-severity-changed' : !script_rejected ? 'diagnosis-inconsistent' : 'none';
+        record.summary = { ci_passed, script_rejected, script_ignored, dist_ignored, effective_rule: config.rules?.[contract.rule] ?? null, difference, contract_passed: ci_passed && script_rejected && dist_ignored, status: 'verified' };
+      } catch (e) { record.summary = { status: 'pending', reason: e.message }; }
+      record.config_sha256 = digest(await readFile(join(cwd, snapshot === 'baseline' ? '.eslintrc.json' : 'eslint.config.mjs'), 'utf8'));
+      await mkdir(join(this.dir(task_id), 'runs'), { recursive: true });
+      await writeFile(join(this.dir(task_id), 'runs', run_id + '.json'), JSON.stringify(record, null, 2));
+      if (snapshot === 'baseline' && record.summary.contract_passed) await writeFile(join(this.dir(task_id), 'baseline.json'), JSON.stringify({ run_id, contract_id: contract.id }));
+      return { task_id, run_id, snapshot, contract_id: contract.id, config_sha256: record.config_sha256, ...record.summary };
+    });
+  }
+  async getRunEvidence({ task_id, run_id }) {
+    await this.manifest(task_id);
+    return JSON.parse(await readFile(join(this.dir(task_id), 'runs', id(run_id) + '.json'), 'utf8'));
+  }
+  async applyCandidatePatch({ task_id, expected_config_sha256, config }) {
+    return this.exclusive(task_id, async () => {
+      const task = await this.manifest(task_id);
+      await readFile(join(this.dir(task_id), 'baseline.json'), 'utf8');
+      if (task.patch_attempts >= 2) throw new Error('Two patch attempts reached');
+      // Accept data only; never evaluate JavaScript supplied by the model.
+      if (JSON.stringify(config) !== JSON.stringify(flat(true))) throw new Error('Patch exceeds demo allowlist; only restore scripts scope and preserve ignores/rule');
+      const path = join(this.dir(task_id), 'candidate', 'eslint.config.mjs');
+      const before = await readFile(path, 'utf8');
+      if (digest(before) !== expected_config_sha256) throw new Error('Stale configuration digest');
+      const after = configText(config);
+      if (before === after) return { changed: false, reason: 'Already matches candidate configuration', config_sha256: digest(before) };
+      const patch_id = randomUUID();
+      await writeFile(join(this.dir(task_id), patch_id + '.json'), JSON.stringify({ patch_id, before, after, note: 'Model-proposed JSON config, allowlisted by executor; requires rerun' }, null, 2));
+      await writeFile(path, after); task.patch_attempts++;
+      await writeFile(join(this.dir(task_id), 'task.json'), JSON.stringify(task, null, 2));
+      return { patch_id, changed: true, config_sha256: digest(after), status: 'pending-recheck' };
+    });
+  }
+}

@@ -1,0 +1,23 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:net';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+test('HTTP MCP authenticates, discovers tools and calls sample', { timeout: 30000 }, async () => {
+  const port = await new Promise(resolve => { const socket = createServer().listen(0, '127.0.0.1', () => { const port = socket.address().port; socket.close(() => resolve(port)); }); });
+  const token = randomBytes(32).toString('hex');
+  const child = spawn(process.execPath, ['src/server.mjs'], { env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), SENTINEL_TOKEN: token }, stdio: ['ignore', 'ignore', 'pipe'] });
+  const client = new Client({ name: 'http-test', version: '1.0.0' });
+  try {
+    await new Promise((resolve, reject) => { child.stderr.once('data', resolve); child.once('error', reject); child.once('exit', code => reject(new Error('Server exited: ' + code))); });
+    const url = new URL('http://127.0.0.1:' + port + '/mcp');
+    assert.equal((await fetch(url, { method: 'POST' })).status, 401);
+    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: 'Bearer ' + token } } }));
+    assert.equal((await client.listTools()).tools.length, 4);
+    const result = await client.callTool({ name: 'inspect_repo', arguments: { repo_id: 'eslint-demo', scenario: 'normal' } });
+    assert.equal(result.isError, undefined);
+    assert.equal(JSON.parse(result.content[0].text).repo_id, 'eslint-demo');
+  } finally { await client.close(); child.kill(); }
+});

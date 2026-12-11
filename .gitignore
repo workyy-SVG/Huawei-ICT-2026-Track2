@@ -1,0 +1,8 @@
+node_modules/
+.sentinel-work/
+reports/
+.sentinel-data/
+dist/
+.env
+*.log
+skills/*/assets/runtime/
