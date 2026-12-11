@@ -36,8 +36,10 @@ if (process.argv.includes('--stdio')) {
   if (host !== '127.0.0.1' && (!token || token.length < 32)) throw new Error('Cloud binding requires SENTINEL_TOKEN with at least 32 characters');
   const validToken = value => !token || (typeof value === 'string' && Buffer.byteLength(value) === Buffer.byteLength('Bearer ' + token) && timingSafeEqual(Buffer.from(value), Buffer.from('Bearer ' + token)));
   createServer(async (req, res) => {
-    if (req.url === '/health' && req.method === 'GET') { res.writeHead(200).end('ok'); return; }
-    if (req.url !== '/mcp') { res.writeHead(404).end(); return; }
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (['/health', '/ping'].includes(path) && req.method === 'GET') { res.writeHead(200).end('ok'); return; }
+    // AgentArts strict routes forward /invocations; standalone MCP uses /mcp.
+    if (!['/mcp', '/invocations', '/invocations/mcp'].includes(path)) { res.writeHead(404).end(); return; }
     if (!validToken(req.headers.authorization)) { res.writeHead(401).end(); return; }
     if (req.headers.origin) { res.writeHead(403).end('Browser-origin requests are not accepted'); return; }
     const hostname = (req.headers.host ?? '').split(':')[0];

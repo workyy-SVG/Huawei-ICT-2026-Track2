@@ -16,6 +16,13 @@ test('HTTP MCP authenticates, discovers tools and calls sample', { timeout: 3000
     assert.equal((await fetch(url, { method: 'POST' })).status, 401);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: 'Bearer ' + token } } }));
     assert.equal((await client.listTools()).tools.length, 6);
+    const cloudPath = await fetch(new URL('/invocations?endpoint=Latest', url), {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' })
+    });
+    assert.equal(cloudPath.status, 200);
+    assert.equal((await cloudPath.json()).result.tools.length, 6);
+    assert.equal((await fetch(new URL('/ping', url))).status, 200);
     const result = await client.callTool({ name: 'inspect_repo', arguments: { repo_id: 'eslint-demo', scenario: 'normal' } });
     assert.equal(result.isError, undefined);
     assert.equal(JSON.parse(result.content[0].text).repo_id, 'eslint-demo');
