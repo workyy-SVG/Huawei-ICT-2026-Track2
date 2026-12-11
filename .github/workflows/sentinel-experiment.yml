@@ -1,0 +1,32 @@
+name: Sentinel evidence experiment
+on:
+  push:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/sentinel-experiment.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - name: Run baseline, injected fault, repair and control
+        run: node scripts/experiment.mjs
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f reports/summary.md ]; then
+            cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sentinel-evidence
+          path: reports/
+          retention-days: 30
