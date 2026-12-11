@@ -12,6 +12,7 @@ test('detect, constrain patch, recheck and preserve normal control', async () =>
   await assert.rejects(executor.applyCandidatePatch({ task_id: task.task_id, expected_config_sha256: task.expected_config_sha256, config }));
   const baseline = await executor.runChecks({ task_id: task.task_id, snapshot: 'baseline' });
   assert.equal(baseline.contract_passed, true);
+  assert.equal(baseline.difference, 'none');
   const fault = await executor.runChecks({ task_id: task.task_id, snapshot: 'candidate' });
   assert.equal(fault.ci_passed, true); assert.equal(fault.script_ignored, false);
   assert.equal(fault.difference, 'rule-missing'); assert.equal(fault.contract_passed, false);
@@ -29,5 +30,37 @@ test('detect, constrain patch, recheck and preserve normal control', async () =>
   assert.equal(normalCheck.contract_passed, true);
   assert.equal((await executor.applyCandidatePatch({ task_id: normal.task_id, expected_config_sha256: normalCheck.config_sha256, config })).changed, false);
   await assert.rejects(executor.getRunEvidence({ task_id: normal.task_id, run_id: fault.run_id }));
+  const bundle = await executor.exportEvidenceBundle({ task_id: task.task_id, run_ids: [fault.run_id, recheck.run_id], patch_ids: [patched.patch_id] });
+  assert.equal(bundle.runs[0].results.probe.exit_code, 0);
+  assert.equal(bundle.runs[1].summary.contract_passed, true);
+  assert.equal(bundle.patches[0].patch_id, patched.patch_id);
+  await assert.rejects(executor.exportEvidenceBundle({ task_id: normal.task_id, run_ids: [fault.run_id] }));
+  await assert.rejects(executor.exportEvidenceBundle({ task_id: normal.task_id, run_ids: [normalCheck.run_id], patch_ids: [patched.patch_id] }));
   await assert.rejects(executor.getRunEvidence({ task_id: '../escape', run_id: fault.run_id }));
+});
+
+test('distinguish a warning from a missing rule and restore error severity', async () => {
+  const executor = new Executor(await mkdtemp(join(tmpdir(), 'sentinel-test-')));
+  const task = await executor.inspectRepo({ scenario: 'injected-severity-drop' });
+  const baseline = await executor.runChecks({ task_id: task.task_id, snapshot: 'baseline' });
+  assert.equal(baseline.contract_passed, true);
+
+  const candidate = await executor.runChecks({ task_id: task.task_id, snapshot: 'candidate' });
+  assert.equal(candidate.difference, 'rule-severity-changed');
+  assert.deepEqual(candidate.effective_rule, [1]);
+  assert.equal(candidate.ci_passed, true);
+  assert.equal(candidate.contract_passed, false);
+  const evidence = await executor.getRunEvidence({ task_id: task.task_id, run_id: candidate.run_id });
+  assert.equal(evidence.results.probe.exit_code, 0);
+  assert.ok(JSON.parse(evidence.results.probe.stdout)[0].messages.some(
+    message => message.ruleId === 'no-debugger' && message.severity === 1
+  ));
+
+  const config = structuredClone(task.candidate_config);
+  config[1].rules['no-debugger'] = 'error';
+  const patch = await executor.applyCandidatePatch({ task_id: task.task_id, expected_config_sha256: candidate.config_sha256, config });
+  assert.equal(patch.status, 'pending-recheck');
+  const recheck = await executor.runChecks({ task_id: task.task_id, snapshot: 'candidate' });
+  assert.equal(recheck.contract_passed, true);
+  assert.deepEqual(recheck.effective_rule, [2]);
 });

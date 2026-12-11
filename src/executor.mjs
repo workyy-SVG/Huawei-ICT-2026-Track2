@@ -4,12 +4,21 @@ import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { createRequire } from 'node:module';
+import { searchMigrationGuides } from './guides.mjs';
 
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const digest = text => createHash('sha256').update(text).digest('hex');
+const namedSeverities = new Map([['off', 0], ['warn', 1], ['error', 2]]);
 export const contract = Object.freeze({ id: 'contract-v1', rule: 'no-debugger', severity: 2, script: 'scripts/probe.js', source: 'src/ok.js', ignored: 'dist/probe.js' });
-const flat = normal => [{ ignores: ['dist/**'] }, { files: normal ? ['src/**/*.js', 'scripts/**/*.js'] : ['src/**/*.js'], rules: { 'no-debugger': 'error' } }];
+export const scenarios = Object.freeze(['injected-scope-loss', 'injected-severity-drop', 'normal']);
+const flat = scenario => [
+  { ignores: ['dist/**'] },
+  {
+    files: scenario === 'injected-scope-loss' ? ['src/**/*.js'] : ['src/**/*.js', 'scripts/**/*.js'],
+    rules: { 'no-debugger': scenario === 'injected-severity-drop' ? 'warn' : 'error' }
+  }
+];
 const configText = config => 'export default ' + JSON.stringify(config, null, 2) + ';\n';
 function id(value) { if (!/^[a-f0-9-]{36}$/.test(value ?? '')) throw new Error('Invalid task or run ID'); return value; }
 function ensureSnapshot(value) { if (!['baseline', 'candidate'].includes(value)) throw new Error('Unknown snapshot'); }
@@ -18,7 +27,9 @@ export class Executor {
   dir(taskId) { return join(this.root, id(taskId)); }
   async manifest(taskId) { return JSON.parse(await readFile(join(this.dir(taskId), 'task.json'), 'utf8')); }
   async inspectRepo({ repo_id = 'eslint-demo', scenario = 'injected-scope-loss' } = {}) {
-    if (repo_id !== 'eslint-demo' || !['injected-scope-loss', 'normal'].includes(scenario)) throw new Error('Only authorized demo scenarios are allowed');
+    if (repo_id !== 'eslint-demo' || !scenarios.includes(scenario)) throw new Error('Only authorized demo scenarios are allowed');
+    const candidate_config = flat(scenario);
+    const candidateConfigText = configText(candidate_config);
     const task_id = randomUUID(); const dir = this.dir(task_id);
     for (const snapshot of ['baseline', 'candidate']) {
       const base = join(dir, snapshot);
@@ -28,11 +39,11 @@ export class Executor {
       await writeFile(join(base, 'scripts/probe.js'), 'debugger;\n');
       await writeFile(join(base, 'dist/probe.js'), 'debugger;\n');
       if (snapshot === 'baseline') await writeFile(join(base, '.eslintrc.json'), JSON.stringify({ root: true, parserOptions: { ecmaVersion: 2022 }, ignorePatterns: ['dist/**'], rules: { 'no-debugger': 'error' } }));
-      else await writeFile(join(base, 'eslint.config.mjs'), configText(flat(scenario === 'normal')));
+      else await writeFile(join(base, 'eslint.config.mjs'), candidateConfigText);
     }
     const task = { task_id, repo_id, scenario, artificial_fault: scenario !== 'normal', contract, versions: { baseline: '8.57.1', candidate: '9.39.1' }, patch_attempts: 0 };
     await writeFile(join(dir, 'task.json'), JSON.stringify(task, null, 2));
-    return { ...task, candidate_config: flat(scenario === 'normal'), expected_config_sha256: digest(configText(flat(scenario === 'normal'))) };
+    return { ...task, candidate_config, expected_config_sha256: digest(candidateConfigText) };
   }
   async exclusive(taskId, action) {
     id(taskId); if (this.busy.has(taskId)) throw new Error('Task busy; retry after current operation');
@@ -62,8 +73,10 @@ export class Executor {
         const script_rejected = probe[0].messages.some(m => m.ruleId === contract.rule && m.severity === contract.severity);
         const ci_passed = results.ci.exit_code === 0 && ci[0].messages.length === 0;
         const dist_ignored = ignored[0].messages.some(m => m.ruleId === null && /ignored/i.test(m.message));
-        const severity = config.rules?.[contract.rule]?.[0] ?? 0;
-        const difference = script_ignored ? 'file-ignored' : !severity ? 'rule-missing' : severity !== 2 ? 'rule-severity-changed' : !script_rejected ? 'diagnosis-inconsistent' : 'none';
+        const rawSeverity = config.rules?.[contract.rule]?.[0] ?? 0;
+        const severity = namedSeverities.get(rawSeverity) ?? rawSeverity;
+        if (![0, 1, 2].includes(severity)) throw new Error('Unrecognized target rule severity');
+        const difference = script_ignored ? 'file-ignored' : !severity ? 'rule-missing' : severity !== contract.severity ? 'rule-severity-changed' : !script_rejected ? 'diagnosis-inconsistent' : 'none';
         record.summary = { ci_passed, script_rejected, script_ignored, dist_ignored, effective_rule: config.rules?.[contract.rule] ?? null, difference, contract_passed: ci_passed && script_rejected && dist_ignored, status: 'verified' };
       } catch (e) { record.summary = { status: 'pending', reason: e.message }; }
       record.config_sha256 = digest(await readFile(join(cwd, snapshot === 'baseline' ? '.eslintrc.json' : 'eslint.config.mjs'), 'utf8'));
@@ -77,13 +90,28 @@ export class Executor {
     await this.manifest(task_id);
     return JSON.parse(await readFile(join(this.dir(task_id), 'runs', id(run_id) + '.json'), 'utf8'));
   }
+  searchMigrationGuides(args) { return searchMigrationGuides(args); }
+  async exportEvidenceBundle({ task_id, run_ids, patch_ids = [] }) {
+    if (!Array.isArray(run_ids) || run_ids.length < 1 || run_ids.length > 5 ||
+        !Array.isArray(patch_ids) || patch_ids.length > 2) throw new Error('Select one to five runs and up to two patches');
+    return this.exclusive(task_id, async () => {
+      const task = await this.manifest(task_id);
+      const runs = await Promise.all(run_ids.map(run_id => this.getRunEvidence({ task_id, run_id })));
+      const patches = await Promise.all(patch_ids.map(async patch_id =>
+        JSON.parse(await readFile(join(this.dir(task_id), id(patch_id) + '.json'), 'utf8'))
+      ));
+      const bundle = { task, runs, patches, rerun: { repo_id: task.repo_id, scenario: task.scenario, contract_id: task.contract.id } };
+      if (Buffer.byteLength(JSON.stringify(bundle)) > 1024 * 1024) throw new Error('Evidence exceeds 1 MiB; export fewer runs');
+      return bundle;
+    });
+  }
   async applyCandidatePatch({ task_id, expected_config_sha256, config }) {
     return this.exclusive(task_id, async () => {
       const task = await this.manifest(task_id);
       await readFile(join(this.dir(task_id), 'baseline.json'), 'utf8');
       if (task.patch_attempts >= 2) throw new Error('Two patch attempts reached');
       // Accept data only; never evaluate JavaScript supplied by the model.
-      if (JSON.stringify(config) !== JSON.stringify(flat(true))) throw new Error('Patch exceeds demo allowlist; only restore scripts scope and preserve ignores/rule');
+      if (JSON.stringify(config) !== JSON.stringify(flat('normal'))) throw new Error('Patch exceeds demo allowlist; restore expected scripts scope and error severity while preserving ignores');
       const path = join(this.dir(task_id), 'candidate', 'eslint.config.mjs');
       const before = await readFile(path, 'utf8');
       if (digest(before) !== expected_config_sha256) throw new Error('Stale configuration digest');

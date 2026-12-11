@@ -1,0 +1,35 @@
+name: Build Sentinel MCP image
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke-test the MCP container
+        run: |
+          docker build --tag upgrade-sentinel-mcp:${GITHUB_SHA::12} .
+          token="$(openssl rand -hex 32)"
+          docker run -d --name sentinel-smoke -p 127.0.0.1:18080:8080 -e SENTINEL_TOKEN="$token" upgrade-sentinel-mcp:${GITHUB_SHA::12}
+          trap 'docker rm -f sentinel-smoke >/dev/null' EXIT
+          curl --fail --retry 8 --retry-connrefused --silent http://127.0.0.1:18080/health
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST http://127.0.0.1:18080/mcp)" = 401
+          curl --fail --silent http://127.0.0.1:18080/mcp \
+            -H "Authorization: Bearer $token" \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
+            jq --exit-status '(.result.tools | map(.name) | sort) == ["apply_candidate_patch","export_evidence_bundle","get_run_evidence","inspect_repo","run_checks","search_migration_guides"]'
+      - name: Export Docker archive for SWR
+        run: |
+          mkdir -p dist
+          docker save upgrade-sentinel-mcp:${GITHUB_SHA::12} | gzip > dist/upgrade-sentinel-mcp.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-mcp-image
+          path: dist/upgrade-sentinel-mcp.tar.gz
+          if-no-files-found: error
+          retention-days: 7
