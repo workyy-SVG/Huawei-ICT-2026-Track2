@@ -40,7 +40,11 @@ test('detect, constrain patch, recheck and preserve normal control', async () =>
 });
 
 test('distinguish a warning from a missing rule and restore error severity', async () => {
-  const executor = new Executor(await mkdtemp(join(tmpdir(), 'sentinel-test-')));
+  let reviewCalls = 0;
+  const executor = new Executor(await mkdtemp(join(tmpdir(), 'sentinel-test-')), async () => {
+    reviewCalls++;
+    return { model: 'glm-5.3', advice: 'Restore error severity and rerun', advisory_only: true };
+  });
   const task = await executor.inspectRepo({ scenario: 'injected-severity-drop' });
   const baseline = await executor.runChecks({ task_id: task.task_id, snapshot: 'baseline' });
   assert.equal(baseline.contract_passed, true);
@@ -55,6 +59,13 @@ test('distinguish a warning from a missing rule and restore error severity', asy
   assert.ok(JSON.parse(evidence.results.probe.stdout)[0].messages.some(
     message => message.ruleId === 'no-debugger' && message.severity === 1
   ));
+  assert.equal(reviewCalls, 0);
+  await assert.rejects(executor.getRunEvidence({ task_id: task.task_id, run_id: candidate.run_id, review_reason: 'first-recheck-failed' }));
+  const request = { task_id: task.task_id, run_id: candidate.run_id, review_reason: 'evidence-conflict', review_claims: ['rule-missing', 'rule-severity-changed'] };
+  assert.equal((await executor.getRunEvidence(request)).review.status, 'completed');
+  assert.equal((await executor.getRunEvidence(request)).review.reused, true);
+  assert.equal(reviewCalls, 1);
+  assert.equal((await executor.exportEvidenceBundle({ task_id: task.task_id, run_ids: [candidate.run_id] })).review.status, 'completed');
 
   const config = structuredClone(task.candidate_config);
   config[1].rules['no-debugger'] = 'error';
@@ -63,4 +74,5 @@ test('distinguish a warning from a missing rule and restore error severity', asy
   const recheck = await executor.runChecks({ task_id: task.task_id, snapshot: 'candidate' });
   assert.equal(recheck.contract_passed, true);
   assert.deepEqual(recheck.effective_rule, [2]);
+  await assert.rejects(executor.getRunEvidence({ ...request, run_id: recheck.run_id }));
 });

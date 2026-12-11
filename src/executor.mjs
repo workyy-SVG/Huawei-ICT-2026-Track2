@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { searchMigrationGuides } from './guides.mjs';
+import { reviewEvidence } from './reviewer.mjs';
 
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -23,7 +24,7 @@ const configText = config => 'export default ' + JSON.stringify(config, null, 2)
 function id(value) { if (!/^[a-f0-9-]{36}$/.test(value ?? '')) throw new Error('Invalid task or run ID'); return value; }
 function ensureSnapshot(value) { if (!['baseline', 'candidate'].includes(value)) throw new Error('Unknown snapshot'); }
 export class Executor {
-  constructor(dataRoot = '.sentinel-data') { this.root = resolve(dataRoot); this.busy = new Set(); }
+  constructor(dataRoot = '.sentinel-data', reviewer = reviewEvidence) { this.root = resolve(dataRoot); this.busy = new Set(); this.reviewer = reviewer; }
   dir(taskId) { return join(this.root, id(taskId)); }
   async manifest(taskId) { return JSON.parse(await readFile(join(this.dir(taskId), 'task.json'), 'utf8')); }
   async inspectRepo({ repo_id = 'eslint-demo', scenario = 'injected-scope-loss' } = {}) {
@@ -86,9 +87,30 @@ export class Executor {
       return { task_id, run_id, snapshot, contract_id: contract.id, config_sha256: record.config_sha256, ...record.summary };
     });
   }
-  async getRunEvidence({ task_id, run_id }) {
-    await this.manifest(task_id);
-    return JSON.parse(await readFile(join(this.dir(task_id), 'runs', id(run_id) + '.json'), 'utf8'));
+  async getRunEvidence({ task_id, run_id, review_reason, review_claims = [] }) {
+    const task = await this.manifest(task_id);
+    const record = JSON.parse(await readFile(join(this.dir(task_id), 'runs', id(run_id) + '.json'), 'utf8'));
+    if (!review_reason) return record;
+    if (record.snapshot !== 'candidate' || record.summary.status !== 'verified' || record.summary.contract_passed) throw new Error('Review requires verified failing candidate evidence');
+    if (review_reason === 'evidence-conflict') {
+      const allowed = ['rule-missing', 'rule-severity-changed', 'file-ignored', 'none'];
+      if (review_claims.length !== 2 || new Set(review_claims).size !== 2 || review_claims.some(c => !allowed.includes(c))) throw new Error('Provide two distinct supported diagnoses');
+    } else if (review_reason !== 'first-recheck-failed' || task.patch_attempts !== 1) throw new Error('Review trigger is not eligible');
+    await readFile(join(this.dir(task_id), 'baseline.json'), 'utf8');
+    return this.exclusive(task_id, async () => {
+      const path = join(this.dir(task_id), 'review.json');
+      try {
+        const previous = JSON.parse(await readFile(path, 'utf8'));
+        return { ...record, review: { ...previous, reused: true } };
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      const review = { run_id, reason: review_reason, claims: review_claims, status: 'pending' };
+      // Reserve before networking: no silent paid retries, including after a process restart.
+      await writeFile(path, JSON.stringify(review));
+      try { Object.assign(review, await this.reviewer({ record, reason: review_reason, claims: review_claims }), { status: 'completed' }); }
+      catch { review.status = 'failed'; review.error = 'Review unavailable; inspect provider access and configuration'; }
+      await writeFile(path, JSON.stringify(review, null, 2));
+      return { ...record, review };
+    });
   }
   searchMigrationGuides(args) { return searchMigrationGuides(args); }
   async exportEvidenceBundle({ task_id, run_ids, patch_ids = [] }) {
@@ -101,6 +123,8 @@ export class Executor {
         JSON.parse(await readFile(join(this.dir(task_id), id(patch_id) + '.json'), 'utf8'))
       ));
       const bundle = { task, runs, patches, rerun: { repo_id: task.repo_id, scenario: task.scenario, contract_id: task.contract.id } };
+      try { bundle.review = JSON.parse(await readFile(join(this.dir(task_id), 'review.json'), 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (Buffer.byteLength(JSON.stringify(bundle)) > 1024 * 1024) throw new Error('Evidence exceeds 1 MiB; export fewer runs');
       return bundle;
     });
