@@ -1,5 +1,7 @@
 name: Build Sentinel MCP image
 on:
+  push:
+    branches: [sentinel-v4-mcp]
   workflow_dispatch:
 permissions:
   contents: read
