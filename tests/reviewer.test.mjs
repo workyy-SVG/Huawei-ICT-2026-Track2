@@ -14,7 +14,8 @@ test('review sends only bounded diagnostic facts and treats model output as advi
     }
   });
   assert.equal(sent.model, 'glm-5.3');
-  assert.equal(sent.max_tokens, 600);
+  assert.equal(sent.max_tokens, 4096);
+  assert.equal(sent.reasoning_effort, 'high');
   assert.ok(!JSON.stringify(sent).includes('private-'));
   assert.equal(output.advisory_only, true);
   assert.deepEqual(output.usage, { total_tokens: 123 });
