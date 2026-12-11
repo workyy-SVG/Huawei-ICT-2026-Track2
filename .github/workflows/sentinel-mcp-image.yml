@@ -17,7 +17,10 @@ jobs:
           token="$(openssl rand -hex 32)"
           docker run -d --name sentinel-smoke -p 127.0.0.1:18080:8080 -e SENTINEL_TOKEN="$token" upgrade-sentinel-mcp:${GITHUB_SHA::12}
           trap 'docker rm -f sentinel-smoke >/dev/null' EXIT
-          curl --fail --retry 8 --retry-connrefused --silent http://127.0.0.1:18080/health
+          if ! curl --fail --retry 8 --retry-all-errors --retry-delay 1 --max-time 5 --silent --show-error http://127.0.0.1:18080/health; then
+            docker logs sentinel-smoke
+            exit 1
+          fi
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST http://127.0.0.1:18080/mcp)" = 401
           curl --fail --silent http://127.0.0.1:18080/mcp \
             -H "Authorization: Bearer $token" \
