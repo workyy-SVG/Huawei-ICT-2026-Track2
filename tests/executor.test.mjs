@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Executor } from '../src/executor.mjs';
@@ -37,6 +37,29 @@ test('detect, constrain patch, recheck and preserve normal control', async () =>
   await assert.rejects(executor.exportEvidenceBundle({ task_id: normal.task_id, run_ids: [fault.run_id] }));
   await assert.rejects(executor.exportEvidenceBundle({ task_id: normal.task_id, run_ids: [normalCheck.run_id], patch_ids: [patched.patch_id] }));
   await assert.rejects(executor.getRunEvidence({ task_id: '../escape', run_id: fault.run_id }));
+});
+
+test('review is bound to the first post-patch recheck and its exported evidence', async () => {
+  const executor = new Executor(await mkdtemp(join(tmpdir(), 'sentinel-test-')), async () => ({ advice: 'Inspect the probe' }));
+  const task = await executor.inspectRepo();
+  const baseline = await executor.runChecks({ task_id: task.task_id, snapshot: 'baseline' });
+  const candidate = await executor.runChecks({ task_id: task.task_id, snapshot: 'candidate' });
+  const config = structuredClone(task.candidate_config);
+  config[1].files.push('scripts/**/*.js');
+  await executor.applyCandidatePatch({ task_id: task.task_id, expected_config_sha256: candidate.config_sha256, config });
+  await writeFile(join(executor.dir(task.task_id), 'candidate', 'scripts', 'probe.js'), 'const value = 1;\n');
+  const recheck = await executor.runChecks({ task_id: task.task_id, snapshot: 'candidate' });
+  const later = await executor.runChecks({ task_id: task.task_id, snapshot: 'candidate' });
+  const review = run_id => executor.getRunEvidence({ task_id: task.task_id, run_id, review_reason: 'first-recheck-failed' });
+  await assert.rejects(review(candidate.run_id), /not eligible/);
+  await assert.rejects(review(later.run_id), /not eligible/);
+  assert.equal((await review(recheck.run_id)).review.run_id, recheck.run_id);
+  const bundle = await executor.exportEvidenceBundle({ task_id: task.task_id, run_ids: [baseline.run_id] });
+  assert.equal(bundle.review, undefined);
+  await assert.rejects(executor.getRunEvidence({
+    task_id: task.task_id, run_id: candidate.run_id, review_reason: 'evidence-conflict',
+    review_claims: ['rule-missing', 'rule-severity-changed']
+  }), /different evidence/);
 });
 
 test('distinguish a warning from a missing rule and restore error severity', async () => {

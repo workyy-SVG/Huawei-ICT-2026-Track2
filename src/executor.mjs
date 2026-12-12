@@ -81,26 +81,47 @@ export class Executor {
         record.summary = { ci_passed, script_rejected, script_ignored, dist_ignored, effective_rule: config.rules?.[contract.rule] ?? null, difference, contract_passed: ci_passed && script_rejected && dist_ignored, status: 'verified' };
       } catch (e) { record.summary = { status: 'pending', reason: e.message }; }
       record.config_sha256 = digest(await readFile(join(cwd, snapshot === 'baseline' ? '.eslintrc.json' : 'eslint.config.mjs'), 'utf8'));
+      if (snapshot === 'candidate' && task.last_patch?.config_sha256 === record.config_sha256) {
+        record.patch_id = task.last_patch.patch_id;
+      }
       await mkdir(join(this.dir(task_id), 'runs'), { recursive: true });
       await writeFile(join(this.dir(task_id), 'runs', run_id + '.json'), JSON.stringify(record, null, 2));
+      if (record.patch_id && task.patch_attempts === 1) {
+        try {
+          await writeFile(join(this.dir(task_id), 'first-recheck.json'), JSON.stringify({ run_id, patch_id: record.patch_id }), { flag: 'wx' });
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+        }
+      }
       if (snapshot === 'baseline' && record.summary.contract_passed) await writeFile(join(this.dir(task_id), 'baseline.json'), JSON.stringify({ run_id, contract_id: contract.id }));
       return { task_id, run_id, snapshot, contract_id: contract.id, config_sha256: record.config_sha256, ...record.summary };
     });
   }
   async getRunEvidence({ task_id, run_id, review_reason, review_claims = [] }) {
-    const task = await this.manifest(task_id);
+    await this.manifest(task_id);
     const record = JSON.parse(await readFile(join(this.dir(task_id), 'runs', id(run_id) + '.json'), 'utf8'));
     if (!review_reason) return record;
     if (record.snapshot !== 'candidate' || record.summary.status !== 'verified' || record.summary.contract_passed) throw new Error('Review requires verified failing candidate evidence');
     if (review_reason === 'evidence-conflict') {
       const allowed = ['rule-missing', 'rule-severity-changed', 'file-ignored', 'none'];
       if (review_claims.length !== 2 || new Set(review_claims).size !== 2 || review_claims.some(c => !allowed.includes(c))) throw new Error('Provide two distinct supported diagnoses');
-    } else if (review_reason !== 'first-recheck-failed' || task.patch_attempts !== 1) throw new Error('Review trigger is not eligible');
+    } else if (review_reason !== 'first-recheck-failed') throw new Error('Review trigger is not eligible');
     await readFile(join(this.dir(task_id), 'baseline.json'), 'utf8');
     return this.exclusive(task_id, async () => {
+      if (review_reason === 'first-recheck-failed') {
+        const task = await this.manifest(task_id);
+        if (task.patch_attempts !== 1 || !record.patch_id || record.patch_id !== task.last_patch?.patch_id ||
+            record.config_sha256 !== task.last_patch.config_sha256) throw new Error('Review trigger is not eligible');
+        const first = JSON.parse(await readFile(join(this.dir(task_id), 'first-recheck.json'), 'utf8'));
+        if (first.run_id !== run_id || first.patch_id !== record.patch_id) throw new Error('Review trigger is not eligible');
+      }
       const path = join(this.dir(task_id), 'review.json');
       try {
         const previous = JSON.parse(await readFile(path, 'utf8'));
+        if (previous.run_id !== run_id || previous.reason !== review_reason ||
+            JSON.stringify(previous.claims) !== JSON.stringify(review_claims)) {
+          throw new Error('Review already reserved for different evidence');
+        }
         return { ...record, review: { ...previous, reused: true } };
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
       const review = { run_id, reason: review_reason, claims: review_claims, status: 'pending' };
@@ -123,7 +144,10 @@ export class Executor {
         JSON.parse(await readFile(join(this.dir(task_id), id(patch_id) + '.json'), 'utf8'))
       ));
       const bundle = { task, runs, patches, rerun: { repo_id: task.repo_id, scenario: task.scenario, contract_id: task.contract.id } };
-      try { bundle.review = JSON.parse(await readFile(join(this.dir(task_id), 'review.json'), 'utf8')); }
+      try {
+        const review = JSON.parse(await readFile(join(this.dir(task_id), 'review.json'), 'utf8'));
+        if (run_ids.includes(review.run_id)) bundle.review = review;
+      }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (Buffer.byteLength(JSON.stringify(bundle)) > 1024 * 1024) throw new Error('Evidence exceeds 1 MiB; export fewer runs');
       return bundle;
@@ -144,6 +168,7 @@ export class Executor {
       const patch_id = randomUUID();
       await writeFile(join(this.dir(task_id), patch_id + '.json'), JSON.stringify({ patch_id, before, after, note: 'Model-proposed JSON config, allowlisted by executor; requires rerun' }, null, 2));
       await writeFile(path, after); task.patch_attempts++;
+      task.last_patch = { patch_id, config_sha256: digest(after) };
       await writeFile(join(this.dir(task_id), 'task.json'), JSON.stringify(task, null, 2));
       return { patch_id, changed: true, config_sha256: digest(after), status: 'pending-recheck' };
     });
