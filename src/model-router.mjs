@@ -40,27 +40,62 @@ export async function routeDiagnosis(input, {
   }
 
   const results = await Promise.all(models.map(async id => {
-    try {
-      const response = await fetchImpl(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(45000),
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: id, stream: false, max_tokens: 2048,
-          messages: [
-            { role: 'system', content: '依据给出的 ESLint no-debugger 证据给出简短诊断和复验建议。期望等级是 2。不得声称已执行复验。' },
-            { role: 'user', content: JSON.stringify(request.evidence) }
-          ]
-        })
-      });
-      if (!response.ok) return { model: id, status: 'unavailable', providerStatus: response.status };
-      const result = await response.json();
-      const advice = result.choices?.[0]?.message?.content;
-      if (result.model !== id || typeof advice !== 'string' || !advice.trim()) return { model: id, status: 'invalid-response' };
-      return { model: id, status: 'ok', advice };
-    } catch {
-      return { model: id, status: 'unavailable' };
+    const glm = id === 'glm-5.3';
+    // Keep a single deadline per model. A retry never replays successful peers.
+    const signal = AbortSignal.timeout(45000);
+    for (let attempts = 1; ; attempts++) {
+      const retry = glm && attempts === 1;
+      const meta = glm ? { attempts } : {};
+      const fail = (status, reason) => ({ model: id, status, ...(glm ? { attempts, reason } : {}) });
+      if (signal.aborted) return fail('unavailable', 'timeout');
+      try {
+        const response = await fetchImpl(endpoint, {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: id, stream: false, max_tokens: glm ? 4096 : 2048,
+            messages: [
+              { role: 'system', content: '依据给出的 ESLint no-debugger 证据给出简短诊断和复验建议。期望等级是 2。不得声称已执行复验。' },
+              { role: 'user', content: JSON.stringify(request.evidence) }
+            ]
+          })
+        });
+        if (!response.ok) {
+          if (retry && [502, 503, 504].includes(response.status) && !response.headers?.has?.('retry-after')) {
+            await response.body?.cancel();
+            continue;
+          }
+          return { model: id, status: 'unavailable', providerStatus: response.status, ...meta };
+        }
+        const result = await response.json();
+        if (result?.model !== id) return fail('invalid-response', 'model-mismatch');
+        const choice = result.choices?.[0];
+        const advice = choice?.message?.content;
+        const finish = choice?.finish_reason;
+        if (glm && finish && !['stop', 'length'].includes(finish)) {
+          return fail('invalid-response', 'unexpected-finish');
+        }
+        if (glm && finish === 'length') {
+          if (retry) continue;
+          return fail('invalid-response', 'truncated');
+        }
+        if (advice == null || (typeof advice === 'string' && !advice.trim())) {
+          if (retry) continue;
+          return fail('invalid-response', 'empty');
+        }
+        if (typeof advice !== 'string') return fail('invalid-response', 'invalid-content');
+        return { model: id, status: 'ok', advice, ...meta };
+      } catch (error) {
+        if (!glm) return { model: id, status: 'unavailable' };
+        if (signal.aborted || error?.name === 'TimeoutError') return fail('unavailable', 'timeout');
+        if (error instanceof SyntaxError) {
+          if (retry) continue;
+          return fail('invalid-response', 'invalid-json');
+        }
+        return fail('unavailable', 'request-failed');
+      }
     }
   }));
   return { mode: request.mode, advisoryOnly: true, results };
