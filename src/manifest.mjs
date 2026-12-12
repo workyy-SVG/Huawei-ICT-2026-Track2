@@ -1,11 +1,15 @@
 import {createHash} from 'node:crypto';
-import {z} from 'zod';
 
-const part = z.string().regex(/^[\w-][\w.-]{0,99}$/);
-const source = z.object({
-  platform: z.enum(['github','gitee','gitlab']),
-  owner: part, repo: part, revision: z.string().regex(/^[0-9a-f]{40}$/)
-}).strict();
+function validateSource(ref) {
+  const part = /^[\w-][\w.-]{0,99}$/;
+  if (!ref || Object.keys(ref).length !== 4 ||
+      !['github','gitee','gitlab'].includes(ref.platform) ||
+      ![ref.owner,ref.repo].every(value => typeof value === 'string' && part.test(value)) ||
+      typeof ref.revision !== 'string' || !/^[0-9a-f]{40}$/.test(ref.revision)) {
+    throw Error('Invalid public repository reference');
+  }
+  return ref;
+}
 
 async function fetchJson(url, transport) {
   const response = await transport(url, {redirect:'error', signal:AbortSignal.timeout(12000)});
@@ -21,7 +25,7 @@ async function fetchJson(url, transport) {
 }
 
 export async function inspectManifest(input, transport = fetch) {
-  const ref = source.parse(input);
+  const ref = validateSource(input);
   const {owner,repo,revision} = ref;
   const path = owner + '/' + repo;
   const urls = {
@@ -31,17 +35,20 @@ export async function inspectManifest(input, transport = fetch) {
   };
   let bytes = await fetchJson(urls[ref.platform], transport);
   if (ref.platform === 'gitee') {
-    const file = z.object({encoding:z.literal('base64'), path:z.literal('package.json'),
-      content:z.string()}).parse(JSON.parse(bytes.toString()));
+    const file = JSON.parse(bytes.toString());
+    if (file.encoding !== 'base64' || file.path !== 'package.json' || typeof file.content !== 'string') {
+      throw Error('Unexpected Gitee response');
+    }
     bytes = Buffer.from(file.content, 'base64');
   }
-  const declarations = z.record(z.string(),z.string());
-  const manifest = z.object({
-    dependencies: declarations.optional(), devDependencies: declarations.optional(),
-    peerDependencies: declarations.optional()
-  }).parse(JSON.parse(bytes.toString()));
+  const manifest = JSON.parse(bytes.toString());
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw Error('Invalid manifest');
   const versions = [];
-  for (const group of Object.values(manifest)) {
+  for (const key of ['dependencies','devDependencies','peerDependencies']) {
+    const group = manifest[key];
+    if (group === undefined) continue;
+    if (!group || typeof group !== 'object' || Array.isArray(group) ||
+        Object.values(group).some(value => typeof value !== 'string')) throw Error('Invalid dependencies');
     if (group.eslint) versions.push(group.eslint);
     for (const value of Object.values(group)) {
       if (value.startsWith('npm:eslint@')) versions.push(value.slice('npm:eslint@'.length));
@@ -54,12 +61,13 @@ export async function inspectManifest(input, transport = fetch) {
 }
 
 export async function lookupVersion({registry, name}, transport = fetch) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(name) || !['npm','pypi'].includes(registry)) {
+  if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(name) || !['npm','pypi'].includes(registry)) {
     throw Error('Invalid public package');
   }
   const url = registry === 'npm' ? 'https://registry.npmjs.org/'+name+'/latest'
     : 'https://pypi.org/pypi/'+name+'/json';
   const data = JSON.parse((await fetchJson(url, transport)).toString());
   const version = registry === 'npm' ? data.version : data.info?.version;
-  return {registry,name,version:z.string().regex(/^[\w.+-]{1,100}$/).parse(version)};
+  if (typeof version !== 'string' || !/^[\w.+-]{1,100}$/.test(version)) throw Error('Invalid version');
+  return {registry,name,version};
 }

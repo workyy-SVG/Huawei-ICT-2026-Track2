@@ -1,5 +1,5 @@
 import { mkdir, copyFile, cp } from 'node:fs/promises';
-for (const skill of ['upgrade-sentinel', 'baseline-audit', 'sentinel-inspection']) {
+for (const skill of ['upgrade-sentinel', 'baseline-audit', 'sentinel-inspection-v8']) {
   const target = new URL(`../skills/${skill}/assets/runtime/`, import.meta.url);
   await mkdir(target, { recursive: true });
   for (const name of ['package.json', 'package-lock.json']) {
