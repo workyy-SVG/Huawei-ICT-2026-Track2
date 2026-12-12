@@ -22,7 +22,7 @@ export const requestSchema = z.discriminatedUnion('mode', [
 export async function routeDiagnosis(input, {
   url = process.env.SENTINEL_REVIEW_URL,
   token = process.env.SENTINEL_REVIEW_TOKEN,
-  fetchImpl = fetch
+  structured = false, fetchImpl = fetch
 } = {}) {
   const request = requestSchema.parse(input);
   if (!url || !token) throw new Error('Model proxy unavailable');
@@ -57,7 +57,7 @@ export async function routeDiagnosis(input, {
           body: JSON.stringify({
             model: id, stream: false, max_tokens: glm ? 4096 : 2048,
             messages: [
-              { role: 'system', content: '依据给出的 ESLint no-debugger 证据给出简短诊断和复验建议。期望等级是 2。不得声称已执行复验。' },
+              { role: 'system', content: structured ? '分析 ESLint no-debugger，期望等级 2。仅输出 JSON 对象，字段 verdict 取 rule-missing（缺失或关闭）、rule-severity-changed（级别降为警告）、file-ignored、none 或 uncertain，字段 suggestion 用中文简述修复和复验建议。不得声称已执行。' : '依据给出的 ESLint no-debugger 证据给出简短诊断和复验建议。期望等级是 2。不得声称已执行复验。' },
               { role: 'user', content: JSON.stringify(request.evidence) }
             ]
           })
