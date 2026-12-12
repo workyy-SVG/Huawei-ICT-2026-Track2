@@ -6,6 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { Executor, scenarios } from './executor.mjs';
 import { guideTopics } from './guides.mjs';
+import { routeDiagnosis } from './model-router.mjs';
 
 function mcp(executor) {
   const server = new McpServer({ name: 'upgrade-sentinel', version: '0.1.0' });
@@ -38,6 +39,29 @@ if (process.argv.includes('--stdio')) {
   createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
     if (['/health', '/ping'].includes(path) && req.method === 'GET') { res.writeHead(200).end('ok'); return; }
+    if (path === '/invocations/model-diagnosis') {
+      if (!validToken(req.headers.authorization)) { res.writeHead(401).end(); return; }
+      if (req.headers.origin) { res.writeHead(403).end(); return; }
+      if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }
+      const chunks = [];
+      let size = 0;
+      try {
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+          size += chunk.length;
+          if (size > 4096) { res.writeHead(413, { Connection: 'close' }).end(); return; }
+          chunks.push(chunk);
+        }
+        const result = await routeDiagnosis(JSON.parse(Buffer.concat(chunks)));
+        const status = result.results.some(item => item.status === 'ok') ? 200 : 502;
+        res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+      } catch (error) {
+        const status = error instanceof SyntaxError || error instanceof z.ZodError || error.message === 'Select distinct models' ? 400 : 503;
+        res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          error: status === 400 ? 'Invalid model diagnosis request' : 'Model diagnosis unavailable'
+        }));
+      }
+      return;
+    }
     // AgentArts strict routes forward /invocations; standalone MCP uses /mcp.
     if (!['/mcp', '/invocations', '/invocations/mcp'].includes(path)) { res.writeHead(404).end(); return; }
     if (!validToken(req.headers.authorization)) { res.writeHead(401).end(); return; }
