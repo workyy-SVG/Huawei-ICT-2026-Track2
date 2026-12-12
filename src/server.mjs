@@ -6,7 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { Executor, scenarios } from './executor.mjs';
 import { guideTopics } from './guides.mjs';
-import { routeDiagnosis } from './model-router.mjs';
+import { routeDiagnosis, requestSchema } from './model-router.mjs';
 
 function mcp(executor) {
   const server = new McpServer({ name: 'upgrade-sentinel', version: '0.1.0' });
@@ -24,6 +24,18 @@ function mcp(executor) {
       const value = await executor[method](args);
       return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value };
     } catch (e) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 'error', message: e.message }) }] }; }
+  });
+  server.registerTool('diagnose_models', {
+    description: '基于 ESLint 证据请求单模型、协作或自动诊断。只提供建议，不执行修复。',
+    inputSchema: { request: requestSchema }
+  }, async ({ request }) => {
+    try {
+      const result = await routeDiagnosis(request);
+      return { isError: result.results.some(item => item.status !== 'ok'),
+        content: [{ type: 'text', text: JSON.stringify(result) }] };
+    } catch {
+      return { isError: true, content: [{ type: 'text', text: 'Model diagnosis unavailable or invalid selection' }] };
+    }
   });
   return server;
 }

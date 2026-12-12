@@ -13,7 +13,7 @@ const evidence = z.object({
   evidenceConflict: z.boolean(),
   firstRecheckFailed: z.boolean()
 }).strict();
-const requestSchema = z.discriminatedUnion('mode', [
+export const requestSchema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('single'), model, evidence }).strict(),
   z.object({ mode: z.literal('collaborate'), models: z.array(model).min(2).max(3), evidence }).strict(),
   z.object({ mode: z.literal('auto'), evidence }).strict()

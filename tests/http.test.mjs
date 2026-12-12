@@ -1,3 +1,4 @@
+const expectedTools = ['apply_candidate_patch', 'diagnose_models', 'export_evidence_bundle', 'get_run_evidence', 'inspect_repo', 'run_checks', 'search_migration_guides'];
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -15,13 +16,13 @@ test('HTTP MCP authenticates, discovers tools and calls sample', { timeout: 3000
     const url = new URL('http://127.0.0.1:' + port + '/mcp');
     assert.equal((await fetch(url, { method: 'POST' })).status, 401);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: 'Bearer ' + token } } }));
-    assert.equal((await client.listTools()).tools.length, 6);
+    assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), expectedTools);
     const cloudPath = await fetch(new URL('/invocations?endpoint=Latest', url), {
       method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' })
     });
     assert.equal(cloudPath.status, 200);
-    assert.equal((await cloudPath.json()).result.tools.length, 6);
+    assert.deepEqual((await cloudPath.json()).result.tools.map(t => t.name).sort(), expectedTools);
     assert.equal((await fetch(new URL('/ping', url))).status, 200);
     const result = await client.callTool({ name: 'inspect_repo', arguments: { repo_id: 'eslint-demo', scenario: 'normal' } });
     assert.equal(result.isError, undefined);
