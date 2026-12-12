@@ -1,6 +1,6 @@
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -159,11 +159,12 @@ export class Executor {
       await readFile(join(this.dir(task_id), 'baseline.json'), 'utf8');
       if (task.patch_attempts >= 2) throw new Error('Two patch attempts reached');
       // Accept data only; never evaluate JavaScript supplied by the model.
-      if (JSON.stringify(config) !== JSON.stringify(flat('normal'))) throw new Error('Patch exceeds demo allowlist; restore expected scripts scope and error severity while preserving ignores');
+      const allowedConfig = flat('normal');
+      if (!isDeepStrictEqual(config, allowedConfig)) throw new Error('Patch exceeds demo allowlist; restore expected scripts scope and error severity while preserving ignores');
       const path = join(this.dir(task_id), 'candidate', 'eslint.config.mjs');
       const before = await readFile(path, 'utf8');
       if (digest(before) !== expected_config_sha256) throw new Error('Stale configuration digest');
-      const after = configText(config);
+      const after = configText(allowedConfig);
       if (before === after) return { changed: false, reason: 'Already matches candidate configuration', config_sha256: digest(before) };
       const patch_id = randomUUID();
       await writeFile(join(this.dir(task_id), patch_id + '.json'), JSON.stringify({ patch_id, before, after, note: 'Model-proposed JSON config, allowlisted by executor; requires rerun' }, null, 2));

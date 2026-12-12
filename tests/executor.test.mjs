@@ -90,8 +90,14 @@ test('distinguish a warning from a missing rule and restore error severity', asy
   assert.equal(reviewCalls, 1);
   assert.equal((await executor.exportEvidenceBundle({ task_id: task.task_id, run_ids: [candidate.run_id] })).review.status, 'completed');
 
-  const config = structuredClone(task.candidate_config);
-  config[1].rules['no-debugger'] = 'error';
+  const config = [
+    task.candidate_config[0],
+    { rules: { 'no-debugger': 'error' }, files: task.candidate_config[1].files }
+  ];
+  await assert.rejects(executor.applyCandidatePatch({
+    task_id: task.task_id, expected_config_sha256: candidate.config_sha256,
+    config: [config[0], { ...config[1], rules: { 'no-debugger': 'error', 'no-alert': 'error' } }]
+  }), /exceeds demo allowlist/);
   const patch = await executor.applyCandidatePatch({ task_id: task.task_id, expected_config_sha256: candidate.config_sha256, config });
   assert.equal(patch.status, 'pending-recheck');
   const recheck = await executor.runChecks({ task_id: task.task_id, snapshot: 'candidate' });
