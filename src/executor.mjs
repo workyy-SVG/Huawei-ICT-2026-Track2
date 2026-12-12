@@ -12,12 +12,12 @@ const execute = promisify(execFile);
 const digest = text => createHash('sha256').update(text).digest('hex');
 const namedSeverities = new Map([['off', 0], ['warn', 1], ['error', 2]]);
 export const contract = Object.freeze({ id: 'contract-v1', rule: 'no-debugger', severity: 2, script: 'scripts/probe.js', source: 'src/ok.js', ignored: 'dist/probe.js' });
-export const scenarios = Object.freeze(['injected-scope-loss', 'injected-severity-drop', 'normal']);
+export const scenarios = Object.freeze(['injected-scope-loss', 'injected-severity-drop', 'injected-rule-off', 'normal']);
 const flat = scenario => [
   { ignores: ['dist/**'] },
   {
     files: scenario === 'injected-scope-loss' ? ['src/**/*.js'] : ['src/**/*.js', 'scripts/**/*.js'],
-    rules: { 'no-debugger': scenario === 'injected-severity-drop' ? 'warn' : 'error' }
+    rules: { 'no-debugger': scenario === 'injected-severity-drop' ? 'warn' : scenario === 'injected-rule-off' ? 'off' : 'error' }
   }
 ];
 const configText = config => 'export default ' + JSON.stringify(config, null, 2) + ';\n';
@@ -174,6 +174,23 @@ export class Executor {
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (Buffer.byteLength(JSON.stringify(bundle)) > 1024 * 1024) throw new Error('Evidence exceeds 1 MiB; export fewer runs');
       return bundle;
+    });
+  }
+  async rollbackPatch({task_id, patch_id}) {
+    return this.exclusive(task_id, async () => {
+      const task = await this.manifest(task_id);
+      if (task.last_patch?.patch_id !== patch_id) throw Error('Patch superseded');
+      const dir = this.dir(task_id);
+      const original = JSON.parse(await readFile(join(dir, id(patch_id) + '.json'), 'utf8'));
+      const current = await readFile(join(dir, 'candidate', 'eslint.config.mjs'), 'utf8');
+      if (digest(current) !== task.last_patch.config_sha256 ||
+          digest(original.before) !== task.last_patch.previous_config_sha256) throw Error('Rollback conflict');
+      const patch = { patch_id: randomUUID(), rollback_of: patch_id, before: current, after: original.before };
+      task.rollback = { patch_id: patch.patch_id, rollback_of: patch_id };
+      delete task.last_patch;
+      await replaceFile(join(dir, 'pending-patch.json'), JSON.stringify({patch, task}));
+      await this.recoverPatch(task_id);
+      return task.rollback;
     });
   }
   async applyCandidatePatch({ task_id, expected_config_sha256, config }) {

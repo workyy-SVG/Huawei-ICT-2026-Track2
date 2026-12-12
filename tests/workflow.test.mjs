@@ -37,7 +37,7 @@ function fixture(mode) {
   const records = new Map();
   let writes = 0;
   const executor = {
-    inspectRepo: async () => ({ task_id: 'demo' }),
+    inspectRepo: async () => ({ task_id: 'demo', candidate_config: [{ignores:['dist/**']}, {files:['src/**/*.js'], rules:{'no-debugger':'warn'}}] }),
     async runChecks({ task_id, snapshot }) {
       const before = snapshot === 'candidate' && !writes;
       const fail = before || (writes && mode === 'failed') || mode === 'baseline';
@@ -86,4 +86,18 @@ test('real ESLint examples decide from evidence and bind patches to rechecks', {
     assert.equal(out.bundle.runs.at(-1).summary.contract_passed, true);
     if (difference !== 'none') assert.equal(out.bundle.runs.at(-1).patch_id, out.bundle.patches[0].patch_id);
   }
+});
+test('failed automatic recheck restores config before escalation', async () => {
+  const {executor} = fixture('failed');
+  let restored = false;
+  executor.rollbackPatch = async () => { restored = true; return {rollback_of:'patch'}; };
+  const calls = [];
+  const result = await runWorkflow({scenario:'injected-severity-drop',selection:{mode:'auto'}}, {
+    executor, compare: async (_, input) => {
+      calls.push([input.firstRecheckFailed,restored]);
+      return {};
+    }
+  });
+  assert.deepEqual(calls, [[false,false],[true,true]]);
+  assert.equal(result.status, 'recheck-failed');
 });

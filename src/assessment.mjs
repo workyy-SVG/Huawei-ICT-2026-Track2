@@ -1,3 +1,5 @@
+import { bindEvidence } from './binding.mjs';
+import { availableModels } from './model-router.mjs';
 import { createHash } from 'node:crypto';
 import { contract } from './executor.mjs';
 import { compareModels } from './compare-models.mjs';
@@ -41,17 +43,26 @@ export function arbitrate(bundle, comparison) {
   if (!audit(bundle).consistent) return { decision: 'stop' };
   const observed = bundle.runs[1].summary.difference;
   if (!comparison || comparison.observed !== observed) return { decision: 'insufficient' };
-  const votes = comparison.judgments.filter(j => j.status === 'ok' && j.verdict && j.verdict !== 'uncertain');
+  if (!Array.isArray(comparison.judgments)) return {decision:'insufficient'};
+  const binding = bindEvidence(bundle.runs[1]);
+  if (comparison.binding !== undefined && comparison.binding !== binding) return {decision:'stop'};
+  const names = comparison.judgments.map(v => v?.model);
+  if (new Set(names).size !== names.length || names.some(name => !availableModels.includes(name))) {
+    return {decision:'stop'};
+  }
+  const votes = comparison.judgments.filter(j => j.status === 'ok' && ['rule-missing','rule-severity-changed','file-ignored','none'].includes(j.verdict));
   return { decision: votes.length < 2 ? 'insufficient' :
     new Set(votes.map(j => j.verdict)).size > 1 ? 'evidence-resolves-dispute' :
     votes[0].verdict === observed ? 'corroborated' : 'reject-consensus',
+    bindingStatus: comparison.binding ? 'matched' : 'legacy-unbound',
     observed, contradicted: votes.filter(j => j.verdict !== observed).map(j => j.model) };
 }
 export async function crossCheck(bundle, models) {
   if (!audit(bundle).consistent) throw Error('Inconsistent evidence');
   const r = bundle.runs[1];
-  return compareModels({mode:'collaborate',models}, {
+  const result = await compareModels({mode:'collaborate',models}, {
     effectiveSeverity:r.summary.effective_rule?.[0] ?? null, ignored:r.summary.script_ignored,
     probeExit:r.results.probe.exit_code, evidenceConflict:false, firstRecheckFailed:false
   }, r.summary.difference);
+  return {...result, binding:bindEvidence(r)};
 }
