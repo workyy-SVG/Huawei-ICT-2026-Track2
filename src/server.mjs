@@ -39,7 +39,8 @@ if (process.argv.includes('--stdio')) {
   createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
     if (['/health', '/ping'].includes(path) && req.method === 'GET') { res.writeHead(200).end('ok'); return; }
-    if (path === '/invocations/model-diagnosis') {
+    if (path === '/invocations/model-diagnosis' ||
+        (path === '/invocations' && req.headers['x-sentinel-operation'] === 'model-diagnosis')) {
       if (!validToken(req.headers.authorization)) { res.writeHead(401).end(); return; }
       if (req.headers.origin) { res.writeHead(403).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }
