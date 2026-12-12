@@ -1,4 +1,4 @@
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rename, unlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -23,6 +23,11 @@ const flat = scenario => [
 const configText = config => 'export default ' + JSON.stringify(config, null, 2) + ';\n';
 function id(value) { if (!/^[a-f0-9-]{36}$/.test(value ?? '')) throw new Error('Invalid task or run ID'); return value; }
 function ensureSnapshot(value) { if (!['baseline', 'candidate'].includes(value)) throw new Error('Unknown snapshot'); }
+async function replaceFile(path, contents) {
+  const temporary = path + '.tmp';
+  await writeFile(temporary, contents);
+  await rename(temporary, path);
+}
 export class Executor {
   constructor(dataRoot = '.sentinel-data', reviewer = reviewEvidence) { this.root = resolve(dataRoot); this.busy = new Set(); this.reviewer = reviewer; }
   dir(taskId) { return join(this.root, id(taskId)); }
@@ -48,7 +53,24 @@ export class Executor {
   }
   async exclusive(taskId, action) {
     id(taskId); if (this.busy.has(taskId)) throw new Error('Task busy; retry after current operation');
-    this.busy.add(taskId); try { return await action(); } finally { this.busy.delete(taskId); }
+    this.busy.add(taskId);
+    try {
+      await this.recoverPatch(taskId);
+      return await action();
+    } finally { this.busy.delete(taskId); }
+  }
+  async recoverPatch(taskId) {
+    const dir = this.dir(taskId);
+    const path = join(dir, 'pending-patch.json');
+    let pending;
+    try { pending = JSON.parse(await readFile(path, 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    const { patch, task } = pending;
+    // Each replacement can be replayed if the process stops before the journal is removed.
+    await replaceFile(join(dir, id(patch.patch_id) + '.json'), JSON.stringify(patch, null, 2));
+    await replaceFile(join(dir, 'candidate', 'eslint.config.mjs'), patch.after);
+    await replaceFile(join(dir, 'task.json'), JSON.stringify(task, null, 2));
+    await unlink(path);
   }
   async runChecks({ task_id, snapshot }) {
     ensureSnapshot(snapshot);
@@ -87,10 +109,11 @@ export class Executor {
       await mkdir(join(this.dir(task_id), 'runs'), { recursive: true });
       await writeFile(join(this.dir(task_id), 'runs', run_id + '.json'), JSON.stringify(record, null, 2));
       if (record.patch_id && task.patch_attempts === 1) {
-        try {
-          await writeFile(join(this.dir(task_id), 'first-recheck.json'), JSON.stringify({ run_id, patch_id: record.patch_id }), { flag: 'wx' });
-        } catch (error) {
-          if (error.code !== 'EEXIST') throw error;
+        const path = join(this.dir(task_id), 'first-recheck.json');
+        try { await readFile(path); }
+        catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          await replaceFile(path, JSON.stringify({ run_id, patch_id: record.patch_id }));
         }
       }
       if (snapshot === 'baseline' && record.summary.contract_passed) await writeFile(join(this.dir(task_id), 'baseline.json'), JSON.stringify({ run_id, contract_id: contract.id }));
@@ -157,20 +180,26 @@ export class Executor {
     return this.exclusive(task_id, async () => {
       const task = await this.manifest(task_id);
       await readFile(join(this.dir(task_id), 'baseline.json'), 'utf8');
-      if (task.patch_attempts >= 2) throw new Error('Two patch attempts reached');
       // Accept data only; never evaluate JavaScript supplied by the model.
       const allowedConfig = flat('normal');
       if (!isDeepStrictEqual(config, allowedConfig)) throw new Error('Patch exceeds demo allowlist; restore expected scripts scope and error severity while preserving ignores');
       const path = join(this.dir(task_id), 'candidate', 'eslint.config.mjs');
       const before = await readFile(path, 'utf8');
-      if (digest(before) !== expected_config_sha256) throw new Error('Stale configuration digest');
       const after = configText(allowedConfig);
+      if (digest(before) !== expected_config_sha256) {
+        if (before === after && task.last_patch?.previous_config_sha256 === expected_config_sha256) {
+          return { patch_id: task.last_patch.patch_id, changed: false, config_sha256: digest(after), status: 'pending-recheck' };
+        }
+        throw new Error('Stale configuration digest');
+      }
       if (before === after) return { changed: false, reason: 'Already matches candidate configuration', config_sha256: digest(before) };
+      if (task.patch_attempts >= 2) throw new Error('Two patch attempts reached');
       const patch_id = randomUUID();
-      await writeFile(join(this.dir(task_id), patch_id + '.json'), JSON.stringify({ patch_id, before, after, note: 'Model-proposed JSON config, allowlisted by executor; requires rerun' }, null, 2));
-      await writeFile(path, after); task.patch_attempts++;
-      task.last_patch = { patch_id, config_sha256: digest(after) };
-      await writeFile(join(this.dir(task_id), 'task.json'), JSON.stringify(task, null, 2));
+      const patch = { patch_id, before, after, note: 'Model-proposed JSON config, allowlisted by executor; requires rerun' };
+      task.patch_attempts++;
+      task.last_patch = { patch_id, config_sha256: digest(after), previous_config_sha256: expected_config_sha256 };
+      await replaceFile(join(this.dir(task_id), 'pending-patch.json'), JSON.stringify({ patch, task }));
+      await this.recoverPatch(task_id);
       return { patch_id, changed: true, config_sha256: digest(after), status: 'pending-recheck' };
     });
   }

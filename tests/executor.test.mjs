@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Executor } from '../src/executor.mjs';
@@ -60,6 +60,41 @@ test('review is bound to the first post-patch recheck and its exported evidence'
     task_id: task.task_id, run_id: candidate.run_id, review_reason: 'evidence-conflict',
     review_claims: ['rule-missing', 'rule-severity-changed']
   }), /different evidence/);
+});
+
+test('restart recovers a partially applied patch and retry preserves its ID', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-test-'));
+  const executor = new Executor(root);
+  const { task_id, candidate_config } = await executor.inspectRepo();
+  await executor.runChecks({ task_id, snapshot: 'baseline' });
+  const candidate = await executor.runChecks({ task_id, snapshot: 'candidate' });
+  const dir = executor.dir(task_id);
+  const recover = executor.recoverPatch.bind(executor);
+  let entered = false;
+  executor.recoverPatch = async taskId => {
+    if (!entered) {
+      entered = true;
+      return recover(taskId);
+    }
+    const pending = JSON.parse(await readFile(join(dir, 'pending-patch.json'), 'utf8'));
+    await writeFile(join(dir, 'candidate', 'eslint.config.mjs'), pending.patch.after);
+    throw new Error('Simulated interruption after updating configuration');
+  };
+  candidate_config[1].files.push('scripts/**/*.js');
+  const request = { task_id, config: candidate_config, expected_config_sha256: candidate.config_sha256 };
+  await assert.rejects(executor.applyCandidatePatch(request), /Simulated interruption/);
+  assert.equal((await executor.manifest(task_id)).patch_attempts, 0);
+  const resumed = new Executor(root);
+  const retry = await resumed.applyCandidatePatch(request);
+  assert.ok(retry.patch_id);
+  assert.equal(retry.changed, false);
+  const recheck = await resumed.runChecks({ task_id, snapshot: 'candidate' });
+  assert.equal(recheck.contract_passed, true);
+  const bundle = await resumed.exportEvidenceBundle({ task_id, run_ids: [recheck.run_id], patch_ids: [retry.patch_id] });
+  assert.equal(bundle.task.patch_attempts, 1);
+  assert.equal(bundle.runs[0].patch_id, retry.patch_id);
+  assert.equal(bundle.patches[0].patch_id, retry.patch_id);
+  await assert.rejects(readFile(join(dir, 'pending-patch.json')), { code: 'ENOENT' });
 });
 
 test('distinguish a warning from a missing rule and restore error severity', async () => {
