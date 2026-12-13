@@ -22,14 +22,15 @@ def signer():
         spec.loader.exec_module(m)
         return m.V11Signer
 
-def call(ak,sk,token, qwen_iam=False):
+def call(ak,sk,token, qwen_iam=False, collaborate_qwen=False):
+    selected = models + ["qwen3.7-flash"] if collaborate_qwen else models
     headers={"host":host,"content-type":"application/json","x-sdk-content-sha256":"UNSIGNED-PAYLOAD","x-hw-agentarts-session-id":str(uuid.uuid4())}
     if token:
         headers["x-security-token"]=token
     if ak and sk:
         headers=signer()(ak,sk,"cn-southwest-2").sign("POST",path,{},headers)
     evidence=dict(effectiveSeverity=1,ignored=False,probeExit=0,evidenceConflict=False,firstRecheckFailed=False)
-    payload = {"mode": "qwen-iam-check"} if qwen_iam else dict(mode="collaborate",models=models,evidence=evidence)
+    payload = {"mode": "qwen-iam-check"} if qwen_iam else dict(mode="collaborate",models=selected,evidence=evidence)
     req=Request("https://"+host+path,json.dumps(payload).encode(),headers)
     try:
         with build_opener(NoRedirect).open(req,timeout=115) as r:
@@ -49,7 +50,7 @@ def call(ak,sk,token, qwen_iam=False):
                     "model": result.get("model"), "proxyStatus": result.get("httpStatus"),
                     "runtimeStatus": result.get("status"), "matchesEvidence": verified}
         rows=result["judgments"]
-        if len(rows)!=len(models) or sorted(j["model"] for j in rows)!=sorted(models):
+        if len(rows)!=len(selected) or sorted(j["model"] for j in rows)!=sorted(selected):
             raise ValueError()
         votes=[]
         for j in rows:
@@ -57,6 +58,11 @@ def call(ak,sk,token, qwen_iam=False):
                 return {"status":"review_failed"}
             votes.append(dict(model=j["model"],status=j["status"],verdict=j.get("verdict")))
         if result.get("observed")!="rule-severity-changed": raise ValueError()
+        if collaborate_qwen:
+            passed = (result.get("advisoryOnly") is True and result.get("agreement") == "agreement"
+                      and all(j["status"] == "ok" and j["verdict"] == result["observed"] for j in votes))
+            return dict(status="received" if passed else "review_failed", judgments=votes,
+                        observed=result["observed"], agreement=result.get("agreement"))
         valid=sum(v["status"]=="ok" and v["verdict"] not in (None,"uncertain") for v in votes)
         return dict(status="received" if valid>=2 else "review_failed",judgments=votes,observed=result["observed"])
     except HTTPError as e:
@@ -76,7 +82,8 @@ if __name__=="__main__":
         if not (ak and sk and token):
             sys.exit(1)
         try:
-            result=call(ak,sk,token,qwen_iam="--qwen-iam" in sys.argv)
+            result=call(ak,sk,token,qwen_iam="--qwen-iam" in sys.argv,
+                        collaborate_qwen="--collaborate-qwen" in sys.argv)
         except Exception:
             result={"status":"invalid_response_or_network"}
         if result.get("status") != "received":

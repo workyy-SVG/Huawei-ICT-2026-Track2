@@ -15,20 +15,26 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def check_qwen():
+def check_qwen(evidence=None):
     credentials = create_credential()
     if not (credentials.ak and credentials.sk and credentials.security_token):
         return {"model": MODEL, "status": "temporary_credentials_unavailable"}
 
+    messages = [
+        {"role": "system", "content": "复核 ESLint 规则等级。只输出 rule-severity-changed 或 uncertain。"},
+        {"role": "user", "content": "no-debugger 实测等级 1，期望等级 2，文件未忽略。"},
+    ]
+    if evidence is not None:
+        messages = [
+            {"role": "system", "content": "复核 ESLint no-debugger，期望等级 2。只输出一个判定：file-ignored（文件被忽略）、rule-missing（缺失或关闭）、rule-severity-changed（降为警告）、none（符合期望）或 uncertain（无法判断）。"},
+            {"role": "user", "content": json.dumps(evidence)},
+        ]
     body = json.dumps({
         "model": MODEL,
         "stream": False,
         "enable_thinking": False,
         "max_tokens": 64,
-        "messages": [
-            {"role": "system", "content": "复核 ESLint 规则等级。只输出 rule-severity-changed 或 uncertain。"},
-            {"role": "user", "content": "no-debugger 实测等级 1，期望等级 2，文件未忽略。"},
-        ],
+        "messages": messages,
     }).encode("utf-8")
     headers = {
         "host": HOST,
@@ -48,6 +54,11 @@ def check_qwen():
         return {"model": MODEL, "status": "http_error", "httpStatus": error.code}
 
     verdict = result["choices"][0]["message"]["content"].strip()
+    if evidence is not None:
+        if (result.get("model") != MODEL or http_status != 200 or
+                verdict not in ("file-ignored", "rule-missing", "rule-severity-changed", "none", "uncertain")):
+            return {"model": MODEL, "status": "invalid-opinion"}
+        return {"model": MODEL, "status": "ok", "verdict": verdict}
     matches = result.get("model") == MODEL and verdict == "rule-severity-changed"
     return {
         "model": MODEL,
