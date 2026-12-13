@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 export const verifiedModels = [
@@ -69,7 +70,7 @@ export async function routeDiagnosis(input, {
           body: JSON.stringify({
             model: deployment, stream: false, max_tokens: glm ? 4096 : 2048,
             messages: [
-              { role: 'system', content: structured ? '分析 ESLint no-debugger，期望等级 2。仅输出 JSON 对象，字段 verdict 取 rule-missing（缺失或关闭）、rule-severity-changed（级别降为警告）、file-ignored、none 或 uncertain，字段 suggestion 用中文简述修复和复验建议。不得声称已执行。' : '依据给出的 ESLint no-debugger 证据给出简短诊断和复验建议。期望等级是 2。不得声称已执行复验。' },
+              { role: 'system', content: structured ? '分析 ESLint no-debugger，期望等级 2。仅输出 JSON 对象，字段 verdict 按顺序判断：evidenceConflict 为 true 时输出 uncertain；ignored 为 true 时输出 file-ignored；否则 effectiveSeverity 为 0 输出 rule-disabled，为 null 输出 rule-missing，为 1 输出 rule-severity-changed，为 2 输出 none。字段 suggestion 用中文简述修复和复验建议。不得声称已执行。' : '依据给出的 ESLint no-debugger 证据给出简短诊断和复验建议。期望等级是 2。不得声称已执行复验。' },
               { role: 'user', content: JSON.stringify(request.evidence) }
             ]
           })
@@ -98,7 +99,7 @@ export async function routeDiagnosis(input, {
           return fail('invalid-response', 'empty');
         }
         if (typeof advice !== 'string') return fail('invalid-response', 'invalid-content');
-        return { model: id, status: 'ok', advice, ...meta };
+        return { model: id, status: 'ok', advice, ...meta, ...(structured ? {httpStatus:response.status,responseHash:createHash("sha256").update(JSON.stringify(result)).digest("hex").slice(0,20)} : {}) };
       } catch (error) {
         if (!glm) return { model: id, status: 'unavailable' };
         if (signal.aborted || error?.name === 'TimeoutError') return fail('unavailable', 'timeout');

@@ -1,3 +1,4 @@
+import uuid
 import asyncio
 import json
 from agentarts.sdk import AgentArtsRuntimeApp, require_api_key
@@ -26,7 +27,7 @@ async def review(payload, api_key=None):
             await worker.wait()
 
 
-async def collaborate(payload):
+def validate_collaboration(payload):
     models = payload["models"]
     e = payload["evidence"]
     if (set(payload) != {"mode", "models", "evidence"} or payload["mode"] != "collaborate"
@@ -40,11 +41,18 @@ async def collaborate(payload):
             or (e["effectiveSeverity"] is not None and
                 (type(e["effectiveSeverity"]) is not int or e["effectiveSeverity"] not in (0, 1, 2)))):
         raise ValueError()
-    peers = [m for m in models if m != MODEL]
+    return models, e
+
+
+async def collaborate(payload, initial=None):
+    models, e = validate_collaboration(payload)
+    peers = [m for m in models if m != MODEL and (initial is None or m != initial["model"])]
     selection = dict(mode="single", model=peers[0]) if len(peers) == 1 else dict(mode="collaborate", models=peers)
     other, qwen = await asyncio.gather(
         review(dict(**selection, evidence=e)), asyncio.to_thread(check_qwen, e), return_exceptions=True)
     by_model = {j["model"]: j for j in other["judgments"]} if isinstance(other, dict) else {}
+    if initial is not None:
+        by_model[initial["model"]] = initial
     if isinstance(qwen, dict) and qwen.get("status") in ("ok", "invalid-opinion"):
         by_model[MODEL] = qwen
     rows = [by_model.get(m, {"model": m, "status": "unavailable"}) for m in models]
@@ -52,8 +60,26 @@ async def collaborate(payload):
     agreement = ("disagreement" if len(set(votes)) > 1 else "insufficient" if len(votes) < 2
                  else "partial" if len(votes) < len(rows) else "agreement")
     s = e["effectiveSeverity"]
-    observed = "file-ignored" if e["ignored"] else "rule-missing" if not s else "rule-severity-changed" if s == 1 else "none"
+    observed = "uncertain" if e["evidenceConflict"] else "file-ignored" if e["ignored"] else "rule-disabled" if s == 0 else "rule-missing" if s is None else "rule-severity-changed" if s == 1 else "none"
     return dict(observed=observed, judgments=rows, agreement=agreement, advisoryOnly=True)
+
+
+async def automatic_review(payload):
+    if set(payload) != {"mode", "evidence"}:
+        raise ValueError()
+    primary = "deepseek-v4.1-flash-1017"
+    request = dict(mode="collaborate", models=[primary, "glm-5.3", MODEL], evidence=payload["evidence"])
+    _, evidence = validate_collaboration(request)
+    if evidence["evidenceConflict"] or evidence["firstRecheckFailed"]:
+        return await collaborate(request)
+    try:
+        result = await review(dict(mode="single", model=primary, evidence=evidence))
+        vote, = result["judgments"]
+        if vote["status"] == "ok" and vote.get("verdict") == result["observed"]:
+            return result
+    except Exception:
+        vote = dict(model=primary, status="unavailable")
+    return await collaborate(request, initial=vote)
 
 
 @app.entrypoint
@@ -63,6 +89,12 @@ async def invoke(payload: dict) -> dict:
             raise ValueError()
         if payload == {"mode": "qwen-iam-check"}:
             return await asyncio.to_thread(check_qwen)
+        if payload.get("mode") == "auto":
+            result = await automatic_review(payload)
+            result['traceId'] = uuid.uuid4().hex
+            for j in result['judgments']:
+                print(json.dumps(dict(event='sentinel_review', traceId=result['traceId'], observed=result['observed'], **{k:j.get(k) for k in ('model','status','verdict','httpStatus','responseHash')})), flush=True)
+            return result
         if payload.get("mode") != "collaborate":
             raise ValueError()
         if MODEL in payload["models"]:

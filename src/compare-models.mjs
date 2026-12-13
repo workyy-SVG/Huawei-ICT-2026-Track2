@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { routeDiagnosis } from './model-router.mjs';
 
 const opinion = z.object({
-  verdict: z.enum(['rule-missing', 'rule-severity-changed', 'file-ignored', 'none', 'uncertain']),
+  verdict: z.enum(['rule-disabled', 'rule-missing', 'rule-severity-changed', 'file-ignored', 'none', 'uncertain']),
   suggestion: z.string().trim().min(1).max(1500)
 }).strict();
 

@@ -1,3 +1,4 @@
+import hashlib
 import json
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -26,9 +27,16 @@ def check_qwen(evidence=None):
     ]
     if evidence is not None:
         messages = [
-            {"role": "system", "content": "复核 ESLint no-debugger，期望等级 2。只输出一个判定：file-ignored（文件被忽略）、rule-missing（缺失或关闭）、rule-severity-changed（降为警告）、none（符合期望）或 uncertain（无法判断）。"},
-            {"role": "user", "content": json.dumps(evidence)},
+            {"role": "system", "content": "复核 ESLint no-debugger，期望等级 2。证据冲突时输出 uncertain。否则，文件被忽略输出 file-ignored。文件未被忽略时，实测等级 0 输出 rule-disabled，缺失输出 rule-missing，等级 1 输出 rule-severity-changed，等级 2 输出 none。只输出判定代码。"},
+            {"role": "user", "content": (
+                f"证据冲突：{'是' if evidence['evidenceConflict'] else '否'}。"
+                f"文件被忽略：{'是' if evidence['ignored'] else '否'}。"
+                f"实测等级：{evidence['effectiveSeverity'] if evidence['effectiveSeverity'] is not None else '缺失'}。"
+                f"探针退出码：{evidence['probeExit']}。"
+            )},
         ]
+        if evidence['evidenceConflict']:
+            messages[1]['content'] = '同一对象的证据互相矛盾，实测等级无法确定。空值表示未知，并非确认规则缺失。探针结果不足以消除矛盾。'
     body = json.dumps({
         "model": MODEL,
         "stream": False,
@@ -56,9 +64,9 @@ def check_qwen(evidence=None):
     verdict = result["choices"][0]["message"]["content"].strip()
     if evidence is not None:
         if (result.get("model") != MODEL or http_status != 200 or
-                verdict not in ("file-ignored", "rule-missing", "rule-severity-changed", "none", "uncertain")):
+                verdict not in ("file-ignored", "rule-disabled", "rule-missing", "rule-severity-changed", "none", "uncertain")):
             return {"model": MODEL, "status": "invalid-opinion"}
-        return {"model": MODEL, "status": "ok", "verdict": verdict}
+        return {"model": MODEL, "status": "ok", "verdict": verdict, "httpStatus": http_status, "responseHash": hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()[:20]}
     matches = result.get("model") == MODEL and verdict == "rule-severity-changed"
     return {
         "model": MODEL,
