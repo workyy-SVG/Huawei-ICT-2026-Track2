@@ -16,7 +16,7 @@ test('real disabled rule repair, duplicate votes, replay and rollback',async t=>
   const executor=new Executor(root);
   const {bundle,status}=await runWorkflow({scenario:'injected-rule-off'},{executor});
   assert.equal(status,'repaired');
-  const vote={model:'glm-5.3',status:'ok',verdict:'rule-missing'};
+  const vote={model:'glm-5.3',status:'ok',verdict:'rule-disabled'};
   const comparison={observed:vote.verdict,binding:bindEvidence(bundle.runs[1]),judgments:[vote,vote]};
   assert.equal(arbitrate(bundle,comparison).decision,'stop');
   comparison.judgments=[vote,{...vote,model:'glm-5.4'}];

@@ -1,9 +1,9 @@
-const expectedTools = ['apply_candidate_patch', 'diagnose_models', 'export_evidence_bundle', 'get_run_evidence', 'inspect_repo', 'run_checks', 'search_migration_guides'];
+const expectedTools = ['apply_candidate_patch', 'diagnose_models', 'export_evidence_bundle', 'get_run_evidence', 'inspect_repo', 'run_checks', 'search_migration_guides','audit_runs','inspect_manifest','lookup_package_version','rollback_candidate','verify_migration'].sort();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-test('MCP discovers seven tools and exposes the curated migration index', async () => {
+test('MCP discovers twelve tools and exposes the curated migration index', async () => {
   const client = new Client({ name: 'sentinel-test', version: '1.0.0' });
   const transport = new StdioClientTransport({ command: process.execPath, args: ['src/server.mjs', '--stdio'] });
   try {

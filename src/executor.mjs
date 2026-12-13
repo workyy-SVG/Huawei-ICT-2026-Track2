@@ -12,9 +12,9 @@ const execute = promisify(execFile);
 const digest = text => createHash('sha256').update(text).digest('hex');
 const namedSeverities = new Map([['off', 0], ['warn', 1], ['error', 2]]);
 export const contract = Object.freeze({ id: 'contract-v1', rule: 'no-debugger', severity: 2, script: 'scripts/probe.js', source: 'src/ok.js', ignored: 'dist/probe.js' });
-export const scenarios = Object.freeze(['injected-scope-loss', 'injected-severity-drop', 'injected-rule-off', 'normal']);
+export const scenarios = Object.freeze(['injected-scope-loss', 'injected-severity-drop', 'injected-rule-off', 'injected-file-ignored', 'normal']);
 const flat = scenario => [
-  { ignores: ['dist/**'] },
+  { ignores: scenario === 'injected-file-ignored' ? ['dist/**', 'scripts/**'] : ['dist/**'] },
   {
     files: scenario === 'injected-scope-loss' ? ['src/**/*.js'] : ['src/**/*.js', 'scripts/**/*.js'],
     rules: { 'no-debugger': scenario === 'injected-severity-drop' ? 'warn' : scenario === 'injected-rule-off' ? 'off' : 'error' }
@@ -28,6 +28,24 @@ async function replaceFile(path, contents) {
   await writeFile(temporary, contents);
   await rename(temporary, path);
 }
+export function summarize(results) {
+  if (Object.values(results).some(r => ![0, 1].includes(r.exit_code)) || results.config.exit_code !== 0) throw new Error('Tool execution incomplete');
+  const probe = JSON.parse(results.probe.stdout); const ci = JSON.parse(results.ci.stdout); const ignored = JSON.parse(results.ignored.stdout);
+  if (probe.length !== 1 || ci.length !== 1 || ignored.length !== 1 ) throw new Error('Missing file processing evidence');
+  const script_ignored = probe[0].messages.some(m => m.ruleId === null && /ignored/i.test(m.message));
+  const config = script_ignored && results.config.stdout.trim() === 'undefined'
+    ? {} : JSON.parse(results.config.stdout);
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error('Missing config');
+  const script_rejected = probe[0].messages.some(m => m.ruleId === contract.rule && m.severity === contract.severity);
+  const ci_passed = results.ci.exit_code === 0 && ci[0].messages.length === 0;
+  const dist_ignored = ignored[0].messages.some(m => m.ruleId === null && /ignored/i.test(m.message));
+  const rawSeverity = config.rules?.[contract.rule]?.[0] ?? null;
+  const severity = namedSeverities.get(rawSeverity) ?? rawSeverity;
+  if (![null, 0, 1, 2].includes(severity)) throw new Error('Unrecognized target rule severity');
+  const difference = script_ignored ? 'file-ignored' : severity === null ? 'rule-missing' : severity === 0 ? 'rule-disabled' : severity !== contract.severity ? 'rule-severity-changed' : !script_rejected ? 'diagnosis-inconsistent' : 'none';
+  return { ci_passed, script_rejected, script_ignored, dist_ignored, effective_rule: config.rules?.[contract.rule] ?? null, difference, contract_passed: difference === 'none' && ci_passed && script_rejected && dist_ignored && results.probe.exit_code === 1, status: 'verified' };
+}
+
 export class Executor {
   constructor(dataRoot = '.sentinel-data', reviewer = reviewEvidence) { this.root = resolve(dataRoot); this.busy = new Set(); this.reviewer = reviewer; }
   dir(taskId) { return join(this.root, id(taskId)); }
@@ -79,7 +97,8 @@ export class Executor {
       const pkg = snapshot === 'baseline' ? 'eslint8' : 'eslint9';
       const cli = join(require.resolve(pkg + '/package.json'), '..', 'bin', 'eslint.js');
       const results = {};
-      for (const [name, args] of Object.entries({ ci: [contract.source, '-f', 'json'], probe: [contract.script, '-f', 'json'], config: ['--print-config', contract.script], ignored: [contract.ignored, '-f', 'json'] })) {
+      const checks = Object.entries({ ci: [contract.source, '-f', 'json'], probe: [contract.script, '-f', 'json'], config: ['--print-config', contract.script], ignored: [contract.ignored, '-f', 'json'] });
+      async function check([name,args]) {
         try {
           const r = await execute(process.execPath, [cli, ...args], { cwd, timeout: 20000, maxBuffer: 1024 * 1024, env: { ...process.env, ESLINT_USE_FLAT_CONFIG: snapshot === 'baseline' ? 'false' : 'true' } });
           results[name] = { exit_code: 0, stdout: r.stdout, stderr: r.stderr };
@@ -87,20 +106,11 @@ export class Executor {
           results[name] = { exit_code: typeof e.code === 'number' ? e.code : null, stdout: e.stdout ?? '', stderr: e.stderr ?? '', error: e.message };
         }
       }
+      // Limit fan-out while keeping the four CLI results separate.
+      for (let i=0;i<checks.length;i+=2) await Promise.all(checks.slice(i,i+2).map(check));
       const run_id = randomUUID(); const record = { task_id, run_id, snapshot, contract_id: contract.id, scenario: task.scenario, artificial_fault: task.artificial_fault, timestamp: new Date().toISOString(), results };
       try {
-        if (Object.values(results).some(r => ![0, 1].includes(r.exit_code)) || results.config.exit_code !== 0) throw new Error('Tool execution incomplete');
-        const probe = JSON.parse(results.probe.stdout); const ci = JSON.parse(results.ci.stdout); const ignored = JSON.parse(results.ignored.stdout); const config = JSON.parse(results.config.stdout);
-        if (probe.length !== 1 || ci.length !== 1 || ignored.length !== 1 || !config) throw new Error('Missing file processing evidence');
-        const script_ignored = probe[0].messages.some(m => m.ruleId === null && /ignored/i.test(m.message));
-        const script_rejected = probe[0].messages.some(m => m.ruleId === contract.rule && m.severity === contract.severity);
-        const ci_passed = results.ci.exit_code === 0 && ci[0].messages.length === 0;
-        const dist_ignored = ignored[0].messages.some(m => m.ruleId === null && /ignored/i.test(m.message));
-        const rawSeverity = config.rules?.[contract.rule]?.[0] ?? 0;
-        const severity = namedSeverities.get(rawSeverity) ?? rawSeverity;
-        if (![0, 1, 2].includes(severity)) throw new Error('Unrecognized target rule severity');
-        const difference = script_ignored ? 'file-ignored' : !severity ? 'rule-missing' : severity !== contract.severity ? 'rule-severity-changed' : !script_rejected ? 'diagnosis-inconsistent' : 'none';
-        record.summary = { ci_passed, script_rejected, script_ignored, dist_ignored, effective_rule: config.rules?.[contract.rule] ?? null, difference, contract_passed: ci_passed && script_rejected && dist_ignored, status: 'verified' };
+        record.summary = summarize(results);
       } catch (e) { record.summary = { status: 'pending', reason: e.message }; }
       record.config_sha256 = digest(await readFile(join(cwd, snapshot === 'baseline' ? '.eslintrc.json' : 'eslint.config.mjs'), 'utf8'));
       if (snapshot === 'candidate' && task.last_patch?.config_sha256 === record.config_sha256) {
@@ -126,7 +136,7 @@ export class Executor {
     if (!review_reason) return record;
     if (record.snapshot !== 'candidate' || record.summary.status !== 'verified' || record.summary.contract_passed) throw new Error('Review requires verified failing candidate evidence');
     if (review_reason === 'evidence-conflict') {
-      const allowed = ['rule-missing', 'rule-severity-changed', 'file-ignored', 'none'];
+      const allowed = ['rule-disabled', 'rule-missing', 'rule-severity-changed', 'file-ignored', 'none'];
       if (review_claims.length !== 2 || new Set(review_claims).size !== 2 || review_claims.some(c => !allowed.includes(c))) throw new Error('Provide two distinct supported diagnoses');
     } else if (review_reason !== 'first-recheck-failed') throw new Error('Review trigger is not eligible');
     await readFile(join(this.dir(task_id), 'baseline.json'), 'utf8');

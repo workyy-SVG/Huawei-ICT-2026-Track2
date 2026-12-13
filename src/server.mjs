@@ -1,3 +1,4 @@
+import {addOperations} from './operations.mjs';
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -14,7 +15,7 @@ function mcp(executor) {
   const definitions = [
     ['inspect_repo', 'inspectRepo', '创建授权 ESLint 样例的隔离任务。故障为人工注入；不接入任意仓库。', { repo_id: z.literal('eslint-demo'), scenario: z.enum(scenarios) }],
     ['run_checks', 'runChecks', '运行旧版基线或新版候选检查。返回运行编号和结论；非零退出不一定代表工具故障。', { task_id, snapshot: z.enum(['baseline', 'candidate']) }],
-    ['get_run_evidence', 'getRunEvidence', '读取同任务原始证据；仅证据冲突或首次复验失败时可选请求一次 GLM-5.3 复核。正常读取不调用模型。', { task_id, run_id: z.string().uuid(), review_reason: z.enum(['evidence-conflict', 'first-recheck-failed']).optional(), review_claims: z.array(z.enum(['rule-missing', 'rule-severity-changed', 'file-ignored', 'none'])).length(2).optional() }],
+    ['get_run_evidence', 'getRunEvidence', '读取同任务原始证据；仅证据冲突或首次复验失败时可选请求一次 GLM-5.3 复核。正常读取不调用模型。', { task_id, run_id: z.string().uuid(), review_reason: z.enum(['evidence-conflict', 'first-recheck-failed']).optional(), review_claims: z.array(z.enum(['rule-disabled', 'rule-missing', 'rule-severity-changed', 'file-ignored', 'none'])).length(2).optional() }],
     ['apply_candidate_patch', 'applyCandidatePatch', '已取得旧版证据后应用模型提出的受限 JSON 配置；禁止修改测试和契约。必须再运行候选检查。', { task_id, expected_config_sha256: z.string().regex(/^[a-f0-9]{64}$/), config: z.array(z.record(z.unknown())) }],
     ['search_migration_guides', 'searchMigrationGuides', '按诊断主题查询人工整理的 ESLint 8 到 9 官方文档索引。', { from_major: z.literal(8), to_major: z.literal(9), topic: z.enum(guideTopics) }],
     ['export_evidence_bundle', 'exportEvidenceBundle', '导出同一任务的契约、指定运行原始证据，以及可选配置补丁。', { task_id, run_ids: z.array(z.string().uuid()).min(1).max(5), patch_ids: z.array(z.string().uuid()).max(2).optional() }],
@@ -37,6 +38,7 @@ function mcp(executor) {
       return { isError: true, content: [{ type: 'text', text: 'Model diagnosis unavailable or invalid selection' }] };
     }
   });
+  addOperations(server,executor);
   return server;
 }
 

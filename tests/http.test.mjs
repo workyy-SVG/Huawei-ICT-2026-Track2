@@ -1,4 +1,4 @@
-const expectedTools = ['apply_candidate_patch', 'diagnose_models', 'export_evidence_bundle', 'get_run_evidence', 'inspect_repo', 'run_checks', 'search_migration_guides'];
+const expectedTools = ['apply_candidate_patch', 'diagnose_models', 'export_evidence_bundle', 'get_run_evidence', 'inspect_repo', 'run_checks', 'search_migration_guides','audit_runs','inspect_manifest','lookup_package_version','rollback_candidate','verify_migration'].sort();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

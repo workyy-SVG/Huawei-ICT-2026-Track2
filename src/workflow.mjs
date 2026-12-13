@@ -4,7 +4,7 @@ import { bindEvidence } from './binding.mjs';
 import { compareModels } from './compare-models.mjs';
 
 const passed = r => r.status === 'verified' && r.contract_passed === true && r.difference === 'none';
-const supported = new Set(['rule-missing', 'rule-severity-changed']);
+const supported = new Set(['rule-disabled', 'rule-missing', 'rule-severity-changed']);
 function repair(config, difference) {
   const copy = structuredClone(config);
   const target = copy.find(entry => entry.files?.includes('src/**/*.js') && entry.rules);
