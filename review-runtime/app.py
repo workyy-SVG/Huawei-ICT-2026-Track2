@@ -1,6 +1,7 @@
 import asyncio
 import json
 from agentarts.sdk import AgentArtsRuntimeApp, require_api_key
+from qwen_iam import check_qwen
 
 app = AgentArtsRuntimeApp()
 
@@ -30,6 +31,8 @@ async def invoke(payload: dict) -> dict:
     try:
         if len(json.dumps(payload)) > 1024:
             raise ValueError()
+        if payload == {"mode": "qwen-iam-check"}:
+            return await asyncio.to_thread(check_qwen)
         return await review(payload)
     except Exception:
         return {"error": "review_unavailable"}

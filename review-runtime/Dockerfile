@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir --index-url https://repo.huaweicloud.com/reposito
 COPY --from=js /usr/local/bin/node /usr/local/bin/node
 COPY --from=js /app/node_modules/zod ./node_modules/zod
 COPY src/model-router.mjs src/compare-models.mjs ./src/
-COPY review-runtime/app.py review-runtime/worker.mjs ./review-runtime/
+COPY review-runtime/app.py review-runtime/qwen_iam.py review-runtime/worker.mjs ./review-runtime/
 USER 10001:10001
 EXPOSE 8080
 CMD ["python","-B","review-runtime/app.py"]

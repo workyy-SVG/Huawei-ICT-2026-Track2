@@ -22,14 +22,15 @@ def signer():
         spec.loader.exec_module(m)
         return m.V11Signer
 
-def call(ak,sk,token):
+def call(ak,sk,token, qwen_iam=False):
     headers={"host":host,"content-type":"application/json","x-sdk-content-sha256":"UNSIGNED-PAYLOAD","x-hw-agentarts-session-id":str(uuid.uuid4())}
     if token:
         headers["x-security-token"]=token
     if ak and sk:
         headers=signer()(ak,sk,"cn-southwest-2").sign("POST",path,{},headers)
     evidence=dict(effectiveSeverity=1,ignored=False,probeExit=0,evidenceConflict=False,firstRecheckFailed=False)
-    req=Request("https://"+host+path,json.dumps(dict(mode="collaborate",models=models,evidence=evidence)).encode(),headers)
+    payload = {"mode": "qwen-iam-check"} if qwen_iam else dict(mode="collaborate",models=models,evidence=evidence)
+    req=Request("https://"+host+path,json.dumps(payload).encode(),headers)
     try:
         with build_opener(NoRedirect).open(req,timeout=115) as r:
             result=json.load(r)
@@ -37,6 +38,16 @@ def call(ak,sk,token):
             return {"status":"unexpected_unsigned_success"}
         if result.get("error"):
             return {"status":"runtime_error"}
+        if qwen_iam:
+            verified = (
+                result.get("model") == "qwen3.7-flash"
+                and result.get("status") == "ok"
+                and result.get("httpStatus") == 200
+                and result.get("matchesEvidence") is True
+            )
+            return {"status": "received" if verified else "review_failed",
+                    "model": result.get("model"), "proxyStatus": result.get("httpStatus"),
+                    "runtimeStatus": result.get("status"), "matchesEvidence": verified}
         rows=result["judgments"]
         if len(rows)!=len(models) or sorted(j["model"] for j in rows)!=sorted(models):
             raise ValueError()
@@ -65,7 +76,7 @@ if __name__=="__main__":
         if not (ak and sk and token):
             sys.exit(1)
         try:
-            result=call(ak,sk,token)
+            result=call(ak,sk,token,qwen_iam="--qwen-iam" in sys.argv)
         except Exception:
             result={"status":"invalid_response_or_network"}
         if result.get("status") != "received":
