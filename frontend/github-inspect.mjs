@@ -5,9 +5,7 @@ import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 const execute=promisify(execFile)
-const configFiles=['eslint.config.js','eslint.config.mjs','eslint.config.cjs','eslint.config.ts','.eslintrc','.eslintrc.js','.eslintrc.cjs','.eslintrc.json','.eslintrc.yml','.eslintrc.yaml']
-const supportedFiles=[...configFiles,'package-lock.json','pnpm-lock.yaml','yarn.lock']
-const sha=/^[a-f0-9]{40}$/i
+import {supportedFiles,parseRepository,compare,parsePullRequest,readPullRequest,pullHead} from './repository-comparison.mjs'
 async function snapshot(owner,repo,revision,origin='https://github.com'){
  const root=await mkdtemp(join(tmpdir(),'sentinel-git-'))
  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_')))
@@ -31,59 +29,20 @@ async function snapshot(owner,repo,revision,origin='https://github.com'){
  }
 }
 export async function inspectGithub({repository,before,after,provider}={}){
- if(typeof repository!=='string'||typeof before!=='string'||typeof after!=='string'||!sha.test(before)||!sha.test(after)||before===after)throw Error('请填写公开仓库和两个不同的完整 40 位提交 SHA')
- let url
- try{url=new URL(repository.trim())}catch{throw Error('请输入完整的公开仓库网址')}
- const allowed=new Set(['https://github.com','https://gitee.com','https://gitlab.com'])
- const expected={GitHub:'https://github.com',Gitee:'https://gitee.com',GitLab:'https://gitlab.com'}[provider]
- if(provider&&(!expected||expected!==url.origin))throw Error('请选择与仓库网址对应的导入平台')
- const parts=url.pathname.replace(/\/$/,'').slice(1).split('/')
- if(parts.length)parts[parts.length-1]=parts.at(-1).replace(/\.git$/,'')
- if(!allowed.has(url.origin)||url.username||url.password||url.search||url.hash||parts.length<2||
-    (url.hostname!=='gitlab.com'&&parts.length!==2)||!parts.every(p=>/^[\w.-]+$/.test(p)&&p!=='.'&&p!=='..'&&p!=='-'))
-  throw Error('请填写 GitHub、Gitee 或 GitLab.com 的公开仓库首页网址')
- const repo=parts.pop(),owner=parts.join('/')
+ const {owner,repo,before:base,after:head,origin}=parseRepository({repository,before,after,provider})
  let baseline,candidate
- try{[baseline,candidate]=await Promise.all([snapshot(owner,repo,before,url.origin),snapshot(owner,repo,after,url.origin)])}
+ try{[baseline,candidate]=await Promise.all([snapshot(owner,repo,base,origin),snapshot(owner,repo,head,origin)])}
  catch(err){if(/^(提交|仓库)/.test(err.message))throw err;throw Error('无法读取该平台的公开仓库或提交，请检查链接、提交编号和本机网络') }
  return compare(owner,repo,baseline,candidate)
 }
-function compare(owner,repo,baseline,candidate){
- const names=[...new Set([...baseline.files,...candidate.files].map(f=>f.name))]
- const changes=names.map(name=>{
-  const a=baseline.files.find(f=>f.name===name),b=candidate.files.find(f=>f.name===name)
-  return {name,status:!a?'新增':!b?'移除':a.sha===b.sha?'未变化':'内容变更'}
- })
- return {repo:owner+'/'+repo,baseline,candidate,changes}
-}
-const hex=/^[a-f0-9]{40}$/i
-function pullPayload(value,number){
- if(!value||typeof value!=='object')return null
- if(value.number===number&&hex.test(value.baseSha||'')&&hex.test(value.headSha||''))return value
- for(const child of Object.values(value)){
-  const data=pullPayload(child,number)
-  if(data)return data
- }
- return null
-}
+
 export async function inspectPullRequest(value){
- let url
- try{url=new URL(value)}catch{throw Error('请填写完整的 GitHub PR 链接')}
- const path=/^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})\/?$/.exec(url.pathname)
- if(url.origin!=='https://github.com'||url.username||url.password||!path)throw Error('请填写 GitHub 的 PR 链接，例如 /pull/123')
- const [,owner,repo,num]=path
- const canonical=url.origin+url.pathname.replace(/\/$/,'')
+ const {owner,repo,num,canonical}=parsePullRequest(value)
  const response=await fetch(canonical,{redirect:'error',signal:AbortSignal.timeout(12000)})
  if(!response.ok)throw Error('GitHub PR 返回 HTTP '+response.status)
- const html=await response.text()
- let pr
- for(const match of html.matchAll(/<script\b[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/g)){
-  try{pr=pullPayload(JSON.parse(match[1]),Number(num));if(pr)break}catch{}
- }
+ const pr=readPullRequest(await response.text(),num)
  if(!pr)throw Error('GitHub PR 未提供可识别的提交，请用两个 SHA 导入')
- const headOwner=pr.headRepositoryOwnerLogin||owner
- const headRepo=pr.headRepositoryName||repo
- if(![headOwner,headRepo].every(part=>typeof part==='string'&&/^[\w.-]+$/.test(part)))throw Error('GitHub PR 的来源仓库无法识别')
+ const {headOwner,headRepo}=pullHead(pr,owner,repo)
  const [baseline,candidate]=await Promise.all([snapshot(owner,repo,pr.baseSha),snapshot(headOwner,headRepo,pr.headSha)])
  return {url:canonical,title:String(pr.title||'').slice(0,200),...compare(owner,repo,baseline,candidate)}
 }

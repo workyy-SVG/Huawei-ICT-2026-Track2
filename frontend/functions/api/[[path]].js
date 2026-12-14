@@ -1,3 +1,5 @@
+import {inspectPublicRepository} from '../../public-repository.mjs'
+
 const project='01a2369889597d2a842328c728f4141f'
 const hostname='functiongraph.cn-southwest-2.myhuaweicloud.com'
 const algorithm='SDK-HMAC-SHA256'
@@ -55,7 +57,7 @@ export async function invoke(env,payload,asyncCall){
 const sessionName='__Host-sentinel-session',jobName='__Host-sentinel-job'
 export async function onRequest({request,env,params}){
  const [action,...rest]=params.path||[]
- if(rest.length||!['data','access','run'].includes(action))return json({error:'接口不存在'},404)
+ if(rest.length||!['data','access','run','github-inspect'].includes(action))return json({error:'接口不存在'},404)
  const secret=env.SENTINEL_WEB_ACCESS
  if(!secret||!env.SENTINEL_INVOKER)return json({error:'实时检测尚未配置'},503)
  const post=action!=='data'
@@ -70,6 +72,18 @@ export async function onRequest({request,env,params}){
    if(typeof code!=='string'||code.length>256||!equal(await digest(code),await digest(secret)))return json({error:'访问码不正确'},401)
    const maxAge=7*86400
    return json({authorized:true},200,{'Set-Cookie':await signedCookie(sessionName,String(Date.now()+maxAge*1000),secret,maxAge)})
+  }
+  if(action==='github-inspect'){
+   if(!auth)return json({error:'请先验证检测访问码'},401)
+   if(Number(request.headers.get('Content-Length'))>4096)return json({error:'导入请求过大'},413)
+   try{
+    const raw=await request.text()
+    if(new TextEncoder().encode(raw).byteLength>4096)return json({error:'导入请求过大'},413)
+    return json(await inspectPublicRepository(JSON.parse(raw)))
+   }catch(error){
+    return json({error:/^(请|公开仓库平台返回|提交根目录|GitHub PR|仓库文件|无法完整读取|无法读取|GitLab 仓库)/.test(error.message)
+     ?error.message:'无法读取公开仓库，请核对链接、提交编号或稍后重试'},422)
+   }
   }
   if(action==='run'){
    if(!auth)return json({error:'请先验证检测访问码'},401)
