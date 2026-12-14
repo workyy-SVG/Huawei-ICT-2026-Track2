@@ -330,3 +330,33 @@ aside > label { font-size: .98rem; }
 .access-input { display: flex; flex-wrap: wrap; gap: .5rem; }
 .access-input input { flex: 1 1 12rem; min-width: 0; padding: .55rem .7rem; border: 1px solid #9ab3ad; border-radius: .45rem; }
 .access-input button { padding-block: .45rem; }
+
+/* Stack workbench regions on narrow displays so all controls remain reachable. */
+@media (max-width: 900px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .shell > :is(aside,main), .shell main > section, .shell main article, .shell .body { min-width: 0; }
+  .shell > aside { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); padding: .55rem .75rem; }
+  .shell > aside > :is(.brand,label,.stats) { grid-column: 1 / -1; }
+  .shell > aside > :is(.brand,label) { margin: 0; padding: .4rem 0; }
+  .shell > aside > button { padding: .48rem; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+  .shell > aside > .stats { margin: .35rem 0; padding: .55rem .65rem; }
+  .shell .chart { margin-top: .3rem; max-width: 15rem; }
+  .shell .donut { width: 3.5rem; }
+  .shell > main > header { height: auto; min-height: 0; flex-wrap: wrap; padding: .55rem .75rem; gap: .45rem .6rem; overflow-wrap: anywhere; }
+  .shell header .modes { order: 1; width: 100%; margin: 0; flex-wrap: wrap; }
+  .shell header a { padding-left: .55rem; margin-left: 0; }
+  .shell main > section { padding: .65rem .75rem; gap: .65rem; }
+  .shell main :is(.title,.actions,.model) { flex-wrap: wrap; }
+  .shell main .title > div { min-width: 0; overflow-wrap: anywhere; }
+  .shell main :is(.bottom,.result-split) { grid-template-columns: minmax(0,1fr); gap: .65rem; }
+  .shell .map { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .45rem; height: auto; min-height: 0; padding: .55rem; }
+  .shell .map > svg { display: none; }
+  .shell .map button { position: static; transform: none; width: auto; min-width: 0; overflow-wrap: anywhere; }
+  .shell .map button > div { min-width: 0; }
+  .shell .map button span { flex-shrink: 0; }
+  .shell main :is(.facts,.github-result,.result-detail,pre) { overflow-wrap: anywhere; }
+  .shell main .github-versions { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 360px) {
+  .shell .map { grid-template-columns: minmax(0,1fr); }
+}

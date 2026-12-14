@@ -109,6 +109,7 @@ export async function onRequest({request,env,params}){
   const state={publicMode:true,authorized:auth,history:[],runs:[],configured:true,connected:true,obsConnected:true,progress:''}
   if(jobId&&uuid.test(jobId)){
    const job=await invoke(env,{operation:'read',jobId},false)
+   if(job.scenario)state.jobScenario=job.scenario
    if(job.run)state.runs=[job.run]
    if(job.receipt)state.history=[job.receipt]
    if(job.status==='failed')state.syncError=job.stage

@@ -19,7 +19,7 @@ const icons=[ArrowDownRight,Power,FolderSearch,FileX,CheckCircle2]
 type Vote={model:string,status:string,verdict:string,responseHash?:string,httpStatus?:number}
 type Receipt={time:string,id:string,verified:boolean,sha256:string,evidence?:{effectiveSeverity:number|null,ignored:boolean,probeExit:number},result:{status:string,http?:number,observed?:string,decision?:string,judgments?:Vote[]}}
 type Run={reviewId?:string,reviewError?:string,time:string,scenario:string,task_id:string,steps:{level:number|string|null,ignored:boolean,passed:boolean,probeExit:number,diagnosis:string,run_id:string}[],audited:boolean,status:string,workflow:string,patch_ids:string[]}
-type Data={publicMode?:boolean,mcpRestoreError?:string,obsConnected?:boolean,progress?:string,syncError?:string,history:Receipt[],configured:boolean,connected:boolean,runs:Run[]}
+type Data={publicMode?:boolean,mcpRestoreError?:string,obsConnected?:boolean,progress?:string,jobScenario?:string,syncError?:string,history:Receipt[],configured:boolean,connected:boolean,runs:Run[]}
 const exhibitionMode=import.meta.env.MODE==='exhibition'
 const cloudMode=import.meta.env.MODE==='cloud'
 const initialData:Data=exhibitionMode||cloudMode
@@ -259,6 +259,7 @@ function App(){
  }
  const [project,setProject]=useState<Project|null>(null)
  const [data,update]=useState<Data>(initialData)
+ const [submittedScenario,setSubmittedScenario]=useState<string>()
  const [idx,select]=useState(0),[live,mode]=useState(exhibitionMode||cloudMode),[chosen,choose]=useState(''),[busy,wait]=useState(''),[problem,error]=useState(''),[panel,set]=useState(''),[filter,filterBy]=useState(-1)
  const [resultPage,setResultPage]=useState(readResultPage)
  useEffect(()=>{
@@ -298,8 +299,19 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  const runs=data.runs.filter(r=>r.scenario===cases[idx][1])
  const run=runs.find(r=>r.task_id===chosen)||runs[0]
  const historicalCloudResult=cloudMode&&run?.task_id===initialData.runs[0]?.task_id
+ const scenario=cases[idx][1]
+ const currentProgress=live&&(data.jobScenario||submittedScenario)===scenario?data.progress:''
+ const currentFailure=live&&(data.jobScenario||submittedScenario)===scenario?data.syncError:''
  const receipt=live?data.history.find(row=>row.id===run?.reviewId):item
- const votes=receipt?.result.judgments||[],e=item?.evidence
+ const showPreviousResult=Boolean(currentProgress&&historicalCloudResult)
+ const votes=showPreviousResult?[]:receipt?.result.judgments||[],e=item?.evidence
+ const reviewStatus=currentProgress
+  ? {label:'等待模型回执',detail:currentProgress}
+  : run?.reviewError||currentFailure
+   ? {label:'检测结束，未收到模型结果',detail:run?.reviewError||currentFailure}
+   : receipt||run
+    ? {label:'检测结束，未收到模型结果',detail:'当前记录没有逐模型判断。可在执行记录或证据中心查看已有结果。'}
+    : {label:live?'尚未检测':'暂无历史回执',detail:live?'当前场景还没有云端检测记录。返回任务后可点击「开始检测」。':'当前场景还没有已保存的 OBS 回执。'}
  const record=live?run&&{...run,reviewReceipt:receipt}:item
  const done=run?.audited?({'verified-repair':'修复已验证','unchanged':'无需修复',unresolved:'需人工复核'} as Record<string,string>)[run.status]:'未通过审计'
  const good=live?run?.audited:item?.verified&&item?.result.status==='received'
@@ -315,7 +327,7 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  if(!connect&&data.publicMode&&!await ensureAccess())return
  if(!connect)wait('等待 MCP 检测和审计')
  if(connect){filterBy(-1);const k=key.current?.value||'';if(key.current)key.current.value='';await api('connect',{key:k,remember:rememberMcp.current?.checked===true});dialog.current?.close();mode(true)}
- else{const r=await api('run',{scenario:cases[idx][1]});choose(r.task_id)}
+ else{const scenarioId=cases[idx][1];const r=await api('run',{scenario:scenarioId});setSubmittedScenario(scenarioId);choose(r.task_id)}
  await refresh()
  }catch(err){error((err as Error).message);await refresh().catch(()=>{})}finally{wait('')}
  }
@@ -335,7 +347,7 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  ['升级前基线',run?level(run.steps[0].level,run.steps[0].ignored):'待获取',CheckCircle2],
  ['升级后探针',run?titleOf(run.steps[1].diagnosis):'待获取',Radar],
  ['OBS 任务',run?.reviewId?.slice(0,8)||'待提交',WandSparkles],
- ['三模型回执',receipt?state(receipt):run?.reviewError||'待回执',ShieldCheck]
+ ['三模型回执',votes.length&&receipt?state(receipt):reviewStatus.label,ShieldCheck]
  ] as const:[
  ['OBS 输入',item?'inbox · JSON':'无数据',Box],
  ['请求编号',item?item.id.slice(0,8):'—',GitBranch],
@@ -365,7 +377,7 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  if(!task&&live&&run?.reviewId)steps.push({label:'OBS 与模型复核',summary:receipt?state(receipt):'等待回执',content:<><p>回执编号　<code>{run.reviewId}</code></p><p>{run.reviewError||data.syncError||decisionText||data.progress||'等待复核回执'}</p></>})
  const executionEntries=steps.length?steps:[{label:'等待检测',content:<p>{data.progress||'当前场景暂无检测记录。'}</p>}]
  const modelEntries=task?[{label:'本次未运行模型复核',content:<p>当前导入任务使用 ESLint 实测、文件比较或报告比较。选择云端检测场景可以查看该场景的模型回执。</p>}]
-  :votes.length?voteEntries:[{label:'暂无模型回执',content:<p>{run?.reviewError||data.syncError||data.progress||'当前任务暂无逐模型判断。'}</p>}]
+  :votes.length?voteEntries:[{label:reviewStatus.label,content:<p>{reviewStatus.detail}</p>}]
  const evidenceEntries:ResultEntry[]=evidence?[
   {label:'检测证据',content:behavior?<BehaviorResults result={behavior}/>:project?<ProjectResult project={project}/>:<>{executionEntries.map(entry=><div className="facts result-evidence" key={entry.label}><b>{entry.label}</b>{entry.content}</div>)}</>},
   {label:'原始 JSON',content:<pre>{JSON.stringify(evidence,null,2)}</pre>}
@@ -420,8 +432,8 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
 <div className="actions"><button className="light" onClick={()=>open('执行记录')}>切换记录 <ChevronRight/></button><button disabled={!!busy} className="solid" onClick={()=>{filterBy(-1);mode(!live);choose('');error('')}}>{live?'查看 OBS 历史':exhibitionMode?'查看 MCP 实测回放':'切换实时检测'}</button></div>
 </div></article>
 <article><h2><FlaskConical/>{live?'审计与模型复核':'模型分析'}<small className="ml-auto">{live?'audit_runs':'历史回执'}</small></h2>
-<div className="body">{live?<><p>{run?'审计状态　'+run.status:'等待 MCP 实测结果'}</p> {run&&<div className="facts"><p>工作流　{run.workflow}</p><p title={run.task_id}>任务编号　{run.task_id.slice(0,8)}</p><p>补丁　{run.patch_ids.length} 个</p></div>}{(!votes.length||!receipt)&&<p>{receipt?state(receipt):run?.reviewError||data.progress||'等待云端回执'}</p>}{votes.map(m=><div className="model" key={m.model}>{m.model}<span className="ml-auto">{m.status==='ok'?titleOf(m.verdict):m.status}</span></div>)}{receipt?.result.decision&&<p>仲裁　{receipt.result.decision==='corroborated'?'与执行证据一致':receipt.result.decision}</p>}</>:votes.length?votes.map((m,i)=><button key={i} className="model" onClick={()=>open('模型分析')}><strong>{m.model[0].toUpperCase()}</strong>{m.model}<span className="ml-auto">{m.status==='ok'?titleOf(m.verdict):m.status}</span><ChevronRight/></button>):<p>未收到逐模型判断。{result}，不推测具体失败模型。</p>}
-<div className="verdict"><ShieldCheck/><div><b>{live?'复验与审计':'回执结论'}</b><p>{live?run?done+' · 补丁 '+run.patch_ids.length+' 个':'未执行':item?.result.decision==='corroborated'?'模型判断与执行证据一致 · '+titleOf(item.result.observed):item?.result.observed?titleOf(item.result.observed):result}</p></div></div></div></article></div>
+<div className="body">{live?<><p>{run&&!showPreviousResult?'审计状态　'+run.status:reviewStatus.label}</p> {run&&!showPreviousResult&&<div className="facts"><p>工作流　{run.workflow}</p><p title={run.task_id}>任务编号　{run.task_id.slice(0,8)}</p><p>补丁　{run.patch_ids.length} 个</p></div>}{!votes.length&&<p>{reviewStatus.detail}</p>}{votes.map(m=><div className="model" key={m.model}>{m.model}<span className="ml-auto">{m.status==='ok'?titleOf(m.verdict):m.status}</span></div>)}{votes.length>0&&receipt?.result.decision&&<p>仲裁　{receipt.result.decision==='corroborated'?'与执行证据一致':receipt.result.decision}</p>}</>:votes.length?votes.map((m,i)=><button key={i} className="model" onClick={()=>open('模型分析')}><strong>{m.model[0].toUpperCase()}</strong>{m.model}<span className="ml-auto">{m.status==='ok'?titleOf(m.verdict):m.status}</span><ChevronRight/></button>):<p>未收到逐模型判断。{result}，不推测具体失败模型。</p>}
+<div className="verdict"><ShieldCheck/><div><b>{live?'复验与审计':'回执结论'}</b><p>{live?run&&!showPreviousResult?done+' · 补丁 '+run.patch_ids.length+' 个':currentProgress?'等待本次复验':'未执行':item?.result.decision==='corroborated'?'模型判断与执行证据一致 · '+titleOf(item.result.observed):item?.result.observed?titleOf(item.result.observed):result}</p></div></div></div></article></div>
 </section>}</main>
 <dialog ref={dialog} className={panel==='导入项目'?'import-dialog':undefined}><h2>{panel}<button className="ml-auto" onClick={()=>dialog.current?.close()}>关闭 ×</button></h2><div className="body">
 {panel==='导入项目'?<GithubImport onImported={value=>{clearImport();setTask(value);showResult(null);dialog.current?.close()}}/>:panel==='连接 OBS'?<><p>填写有权读取项目桶 inbox、outbox 并写入 inbox 的 OBS 凭据。长期 AK/SK 请留空安全令牌并勾选保存。</p><form ref={obsForm} className="body" autoComplete="off" onSubmit={e=>{e.preventDefault();void connectObs()}}>{[['ak','OBS AK'],['sk','OBS SK'],['token','安全令牌（仅临时凭据填写）']].map(([name,label])=><input key={name} name={name} type="password" placeholder={label} aria-label={label} required={name!=='token'}/>) }<label><input name="remember" type="checkbox" defaultChecked/> 保存长期凭据，下次启动自动连接</label><button className="solid" disabled={!!busy}>{busy||'连接并同步'}</button></form><p role="alert">{problem}</p></>:panel==='连接 MCP'?<><p>sentinel-v4-mcp · Latest<br/>运行时 API Key 只用于本机服务连接华为云，勾选保存后，下次启动会自动验证工具列表。</p><input aria-label="运行时 API Key" type="password" autoComplete="off" placeholder="输入运行时 API Key" ref={key}/><label><input ref={rememberMcp} type="checkbox" defaultChecked/> 保存 API Key，下次启动自动连接</label><button disabled={!!busy} className="solid" onClick={()=>send(true)}>验证连接</button><p role="alert">{problem}</p></>:panel==='帮助中心'?<p>{exhibitionMode?'这里展示已校验并发布的真实云端回执。云端实时检测上线前，可以使用「导入项目」在浏览器内实测 JavaScript。':'连接 OBS 后每 30 秒同步历史回执。环图统计全部批次，点击图例筛选对应场景。点击执行记录查看早期失败。MCP 需先连接再运行，自动执行受限修复和复验。刷新后可读本地任务记录。'}</p>:null}
