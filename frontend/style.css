@@ -190,3 +190,34 @@ aside > label { font-size: .98rem; }
 .import-modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.35rem}
 
 .github-form textarea,.github-form select{display:block;width:100%;padding:.65rem .8rem;border:1px solid #a9c2bc;border-radius:.65rem;background:white;color:var(--ink);font:inherit}.github-form textarea{font-family:monospace;resize:vertical}
+
+/* Keep the desktop dashboard and scenario rail within the visible viewport. */
+@media (min-width: 1050px) and (min-height: 650px) {
+  :root { font-size: clamp(12px, min(.96vw, 1.68dvh), 19px); }
+  .shell { min-height: 100dvh; grid-template-columns: clamp(185px, 16.2vw, 320px) minmax(0, 1fr); }
+  .shell > main { min-width: 0; }
+  .shell > aside { padding-bottom: .55rem; }
+  aside > .brand { padding-block: 1.35dvh; }
+  aside > label { margin-block: 1.3dvh .5dvh; }
+  aside > button { padding-block: .64dvh; }
+  aside > .stats { padding-block: .65rem; margin-bottom: .35rem; }
+  aside .chart { margin-top: .4rem; }
+  aside .donut { max-width: clamp(49px, 9.6dvh, 110px); }
+  .shell > main > header { height: clamp(46px, 6.5dvh, 76px); min-height: 0; }
+  .dashboard { padding-block: 1.1dvh; gap: 1dvh; }
+  .dashboard h1 { line-height: 1.16; }
+  .dashboard .title p { margin-top: .15rem; }
+  .dashboard .title > button { padding-block: .48rem; }
+  .dashboard > p { font-size: .92rem; }
+  .dashboard h2 { padding-block: .75dvh; }
+  .dashboard .map { height: clamp(132px, 20dvh, 255px); min-height: 0; }
+  .dashboard .map button { padding: .45rem .6rem; gap: .55rem; }
+  .dashboard .map span { width: 2.05rem; height: 2.05rem; }
+  .dashboard .map [data-node="0"] span svg { width: 1.5rem; height: 1.5rem; }
+  .dashboard .body { padding-block: .85dvh; gap: .65dvh; }
+  .dashboard .model { padding-bottom: .45dvh; }
+  .dashboard .facts { display: flex; flex-wrap: wrap; gap: .25rem 1rem; padding: .42rem .65rem; line-height: 1.5; }
+  .dashboard .verdict { padding: .5rem .65rem; }
+  .dashboard .verdict p { margin-top: .15rem; }
+  .dashboard .actions .light, .dashboard .actions .solid { padding-block: .42rem; }
+}
