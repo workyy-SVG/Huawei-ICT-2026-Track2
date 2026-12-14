@@ -5,12 +5,12 @@ import {setTimeout as delay} from 'node:timers/promises'
 const Bucket=process.env.SENTINEL_OBS_BUCKET
 export const digest=body=>createHash('sha256').update(body).digest('hex')
 
-export function obsClient(ak,sk,token){
- if(!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(Bucket||''))throw Error('Configure SENTINEL_OBS_BUCKET')
+export function obsClient(ak,sk,token,bucket=Bucket){
+ if(!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket||''))throw Error('Configure SENTINEL_OBS_BUCKET')
  const sdk=new ObsClient({access_key_id:ak,secret_access_key:sk,security_token:token,
   server:'https://obs.cn-southwest-2.myhuaweicloud.com',ssl_verify:true,max_retry_count:0,timeout:12})
  return async (action,params,allowMissing=false)=>{
-  const response=await sdk[action]({Bucket,...params})
+  const response=await sdk[action]({Bucket:bucket,...params})
   const status=response.CommonMsg.Status
   if(allowMissing&&status===404)return null
   if(status>=300)throw Error('OBS HTTP '+status)
@@ -53,9 +53,9 @@ export async function review(obs,step,stage,save,identify){
   models:['glm-5.3','deepseek-v4.1-flash-1017','glm-5.4'],
   evidence:{effectiveSeverity,ignored:step.ignored,probeExit:step.probeExit,evidenceConflict:false,firstRecheckFailed:false}}})
  identify(id)
- stage('正在写入 OBS inbox')
+ await stage('正在写入 OBS inbox')
  await obs('putObject',{Key:'inbox/'+id+'.json',Body:payload,ContentType:'application/json'})
- stage('OBS 已接收，等待云端复核回执')
+ await stage('OBS 已接收，等待云端复核回执')
  for(let i=0;i<36;i++){
   const receipt=await importReceipt(obs,id,null,save)
   if(receipt)return

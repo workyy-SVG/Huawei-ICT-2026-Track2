@@ -1,0 +1,80 @@
+{
+  "history": [
+    {
+      "id": "13b7fa26-3326-4bf2-af38-4a20735daa93",
+      "sha256": "48ac1d9e3bc6a300e127dc26b42acc671dda5c604eb6fa65ea17ac57c2f0371f",
+      "verified": true,
+      "time": "2026-12-14 20:03:35",
+      "evidence": {
+        "effectiveSeverity": 1,
+        "ignored": false,
+        "probeExit": 0
+      },
+      "result": {
+        "status": "received",
+        "decision": "corroborated",
+        "observed": "rule-severity-changed",
+        "judgments": [
+          {
+            "model": "glm-5.3",
+            "status": "ok",
+            "verdict": "rule-severity-changed",
+            "httpStatus": 200
+          },
+          {
+            "model": "deepseek-v4.1-flash-1017",
+            "status": "ok",
+            "verdict": "rule-severity-changed",
+            "httpStatus": 200
+          },
+          {
+            "model": "glm-5.4",
+            "status": "ok",
+            "verdict": "rule-severity-changed",
+            "httpStatus": 200
+          }
+        ]
+      }
+    }
+  ],
+  "runs": [
+    {
+      "scenario": "injected-severity-drop",
+      "time": "2026-12-14T12:02:57.418Z",
+      "task_id": "645cd0c4-7c8e-4aa1-86c3-00d0995e3d51",
+      "audited": true,
+      "status": "verified-repair",
+      "workflow": "repaired",
+      "patch_ids": [
+        "ec9909d8-8482-4eed-bc88-9fa46ab2d88d"
+      ],
+      "reviewId": "13b7fa26-3326-4bf2-af38-4a20735daa93",
+      "steps": [
+        {
+          "run_id": "c18d404b-bfe8-497b-8a0a-b5f955f1b2ce",
+          "diagnosis": "none",
+          "passed": true,
+          "ignored": false,
+          "level": "error",
+          "probeExit": 1
+        },
+        {
+          "run_id": "1a177db7-bded-4956-aa1d-77556ba66670",
+          "diagnosis": "rule-severity-changed",
+          "passed": false,
+          "ignored": false,
+          "level": 1,
+          "probeExit": 0
+        },
+        {
+          "run_id": "be39603b-6fdd-4693-8376-87fe65e5ac8f",
+          "diagnosis": "none",
+          "passed": true,
+          "ignored": false,
+          "level": 2,
+          "probeExit": 1
+        }
+      ]
+    }
+  ]
+}

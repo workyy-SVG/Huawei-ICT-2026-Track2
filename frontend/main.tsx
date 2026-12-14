@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import {Github,Radar,Cpu,Sparkles} from 'lucide-react'
 import {useState,useRef,useEffect} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -6,6 +7,7 @@ import {compareReports,type ReportComparison} from './report-compare'
 import {compareProjectFiles} from './project-files'
 import {runBehavior,type BehaviorInput,type BehaviorResult} from './behavior'
 import importExamples from './import-examples.json'
+import publishedEvidence from './published-evidence.json'
 import './style.css'
 const cases=[
 ['规则级别下降','injected-severity-drop','warn','规则降为警告，含 debugger 的文件仍可通过 CI。','rule-severity-changed'],
@@ -18,12 +20,18 @@ type Vote={model:string,status:string,verdict:string,responseHash?:string,httpSt
 type Receipt={time:string,id:string,verified:boolean,sha256:string,evidence?:{effectiveSeverity:number|null,ignored:boolean,probeExit:number},result:{status:string,http?:number,observed?:string,decision?:string,judgments?:Vote[]}}
 type Run={reviewId?:string,reviewError?:string,time:string,scenario:string,task_id:string,steps:{level:number|string|null,ignored:boolean,passed:boolean,probeExit:number,diagnosis:string,run_id:string}[],audited:boolean,status:string,workflow:string,patch_ids:string[]}
 type Data={publicMode?:boolean,mcpRestoreError?:string,obsConnected?:boolean,progress?:string,syncError?:string,history:Receipt[],configured:boolean,connected:boolean,runs:Run[]}
+const exhibitionMode=import.meta.env.MODE==='exhibition'
+const cloudMode=import.meta.env.MODE==='cloud'
+const initialData:Data=exhibitionMode||cloudMode
+ ? {...publishedEvidence,publicMode:true,configured:false,connected:false,obsConnected:false}
+ : {history:[],runs:[],configured:false,connected:false}
 const idxOf=(r:Receipt)=>!r.verified||!r.evidence?-1:r.evidence.ignored?3:r.evidence.effectiveSeverity===null?2:[1,0,4][r.evidence.effectiveSeverity]
 const titleOf=(s?:string)=>s==='none'?'无差异':cases.find(c=>c[4]===s)?.[0]||s||'无判断'
 const level=(n:number|string|null,ignored:boolean)=>ignored?'文件忽略':n===null?'未匹配':typeof n==='string'?n:['off','warn','error'][n]??'未知'
 const state=(r:Receipt)=>!r.verified?'摘要未核实':r.result.http?'HTTP '+r.result.http:r.result.status==='received'?'收到判断':r.result.status==='runtime_error'?'运行时异常':'复核失败'
 const fmt=(s:string)=>new Date(s).toLocaleString('zh-CN',{hour12:false})
 async function api(action:string,body?:object){
+ if(exhibitionMode)throw Error('固定展示版暂未开放云端在线请求')
  const headers={'X-Sentinel':'local','Content-Type':'application/json'}
  const response=await fetch('/api/'+action,body?{method:'POST',headers,body:JSON.stringify(body)}:{headers})
  const v=await response.json()
@@ -183,12 +191,19 @@ function App(){
   finally{setImportProgress('')}
  }
  const [project,setProject]=useState<Project|null>(null)
- const [data,update]=useState<Data>({history:[],runs:[],configured:false,connected:false})
- const [idx,select]=useState(0),[live,mode]=useState(false),[chosen,choose]=useState(''),[busy,wait]=useState(''),[problem,error]=useState(''),[panel,set]=useState(''),[filter,filterBy]=useState(-1)
+ const [data,update]=useState<Data>(initialData)
+ const [idx,select]=useState(0),[live,mode]=useState(exhibitionMode||cloudMode),[chosen,choose]=useState(''),[busy,wait]=useState(''),[problem,error]=useState(''),[panel,set]=useState(''),[filter,filterBy]=useState(-1)
  const dialog=useRef<HTMLDialogElement>(null),key=useRef<HTMLInputElement>(null),rememberMcp=useRef<HTMLInputElement>(null)
  const obsForm=useRef<HTMLFormElement>(null)
- const refresh=async()=>update(await api('data'))
- useEffect(()=>{refresh().catch(()=>error('服务不可用，请通过本机服务地址打开'));const timer=setInterval(()=>refresh().catch(()=>{}),2500);return()=>clearInterval(timer)},[])
+ const refresh=async()=>{
+  const result:Data=await api('data')
+  if(cloudMode){
+   const seed=initialData.runs.filter(run=>!result.runs.some(row=>row.task_id===run.task_id))
+   const history=initialData.history.filter(receipt=>!result.history.some(row=>row.id===receipt.id))
+   update({...result,runs:[...result.runs,...seed],history:[...result.history,...history]})
+  }else update(result)
+ }
+ useEffect(()=>{if(exhibitionMode)return;refresh().catch(()=>error('服务不可用，请通过本机服务地址打开'));const timer=setInterval(()=>refresh().catch(()=>{}),cloudMode?6000:2500);return()=>clearInterval(timer)},[])
  function open(name:string){set(name);dialog.current?.showModal()}
  function change(i:number){clearImport();select(i);choose('');error('')}
  function groupFilter(i:number){
@@ -201,6 +216,7 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  const item=rows.find(r=>r.id===chosen)||rows[0]
  const runs=data.runs.filter(r=>r.scenario===cases[idx][1])
  const run=runs.find(r=>r.task_id===chosen)||runs[0]
+ const historicalCloudResult=cloudMode&&run?.task_id===initialData.runs[0]?.task_id
  const receipt=live?data.history.find(row=>row.id===run?.reviewId):item
  const votes=receipt?.result.judgments||[],e=item?.evidence
  const record=live?run&&{...run,reviewReceipt:receipt}:item
@@ -258,36 +274,37 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  <div className="legend">{['有判断','失败'].map((s,i)=><button key={i} aria-pressed={filter===i} onClick={()=>groupFilter(i)}><i style={{background:colors[i]}}/>{s}<b>{counts[i]}</b></button>)}</div></div></div>
  <button onClick={()=>open('帮助中心')}><BookOpen/>帮助中心</button></aside>
  <main><header><GitBranch/> {task?.label||'eslint-demo'} <ChevronRight/> <span>{task?'当前导入任务':'ESLint 8 → 9'}</span>
- <div className="modes ml-auto">{['OBS 历史回放','MCP 实时检测'].map((t,i)=><button key={t} disabled={!!busy||!!importProgress} aria-pressed={!task&&live===!!i} onClick={()=>{clearImport();filterBy(-1);mode(!!i);choose('');error('')}}>{t}</button>)}</div>
- <button disabled={data.publicMode} onClick={()=>open('连接 OBS')}><small>{data.obsConnected?'OBS 已连接':'连接 OBS'}</small></button><button disabled={data.publicMode} onClick={()=>open('连接 MCP')}><small>{data.connected?'MCP 已验证':'连接 MCP'}</small></button><a href="https://github.com/workyy-SVG/Huawei-ICT-2026-Track2/tree/sentinel-v4-mcp" target="_blank" rel="noreferrer"><Github/>GitHub</a></header>
+ <div className="modes ml-auto">{['OBS 历史回放',exhibitionMode?'MCP 实测回放':'MCP 实时检测'].map((t,i)=><button key={t} disabled={!!busy||!!importProgress} aria-pressed={!task&&live===!!i} onClick={()=>{clearImport();filterBy(-1);mode(!!i);choose('');error('')}}>{t}</button>)}</div>
+ {exhibitionMode?<small>公开回执</small>:<><button disabled={data.publicMode} onClick={()=>open('连接 OBS')}><small>{data.obsConnected?'OBS 已连接':'连接 OBS'}</small></button><button disabled={data.publicMode} onClick={()=>open('连接 MCP')}><small>{data.connected?'MCP 已验证':'连接 MCP'}</small></button></>}<a href="https://github.com/workyy-SVG/Huawei-ICT-2026-Track2/tree/sentinel-v4-mcp" target="_blank" rel="noreferrer"><Github/>GitHub</a></header>
  {task?<section><div className="title"><div><h1>{task.label}</h1><p>{task.description}</p></div>
  {(project||behavior)&&<button className="light ml-auto" onClick={()=>open('证据中心')}><Download/>导出证据</button>}
  <button className="solid" disabled={!!importProgress} onClick={()=>void startImport()}><Play/>{importProgress||(project||behavior?'重新检测':'开始检测')}</button></div>
  {importError&&<p role="alert">{importError}</p>}
  <article><h2><Activity/>本次检测<small>{importProgress||(project||behavior?'已完成':'已导入 · 待检测')}</small></h2><div className="body" aria-live="polite">
  {behavior?<BehaviorResults result={behavior}/>:project?<ProjectResult project={project}/>:<p>{importProgress||'输入已准备好。点击「开始检测」后生成本次结果。'}</p>}</div></article>
- </section>:<section><div className="title"><div><h1>智能工作台</h1><p>{live?'AgentArts · 隔离样例自动验证，完成后读取审计结果':'华为云 OBS · 贵阳一 · 历史回执（北京时间）'}</p></div>
+ </section>:<section><div className="title"><div><h1>智能工作台</h1><p>{exhibitionMode?'已完成的真实云端任务 · 固定展示':live?'AgentArts · 隔离样例自动验证，完成后读取审计结果':'华为云 OBS · 贵阳一 · 历史回执（北京时间）'}</p></div>
  <button className="light ml-auto" onClick={()=>open('证据中心')}><Download/>导出证据</button>
- <button className="solid" disabled={!!busy} onClick={()=>live?send():open('执行记录')}>{live?<Play/>:<Layers/>}{data.progress||busy||(live?'开始检测':'查看全部回执')}</button></div>
+ <button className="solid" disabled={!!busy||!!data.progress} onClick={()=>live&&!exhibitionMode?send():open('执行记录')}>{live?<Play/>:<Layers/>}{data.progress||busy||(exhibitionMode?'查看已发布记录':live?'开始检测':'查看全部回执')}</button></div>
  {(problem||data.syncError||data.mcpRestoreError)&&<p role="alert">{problem||data.syncError||data.mcpRestoreError}</p>}
+ {historicalCloudResult&&live&&<p>当前展示已发布的真实云端回执。开始检测后将生成新的任务。</p>}
  <article><h2><Activity/>{live?'迁移验证流程':'历史证据关联'} <small>{live?'AgentArts MCP':'OBS 历史回放'}</small><button className="ml-auto" onClick={()=>open('证据中心')}>查看原文<ChevronRight/></button></h2>
  <div className="map"><svg viewBox="0 0 1000 200" preserveAspectRatio="none" className={busy?'running':''}><path d="M125 100 H210 C265 100 237 48 300 48 H450 C535 48 493 100 560 100 H875 M210 100 C265 100 237 152 300 152 H450 C535 152 493 100 560 100"/></svg>
  {flow.map(([t,s,Icon],i)=><button key={t} data-node={i} style={{left:[12.5,37.5,37.5,62.5,87.5][i]+'%',top:[50,24,76,50,50][i]+'%'}} onClick={()=>open('证据中心')}><span><Icon/></span><div>{t}<small>{s}</small></div></button>)}</div></article>
 <div className="bottom"><article><h2><GitBranch/>{cases[idx][0]}<small className={'ml-auto '+(good?'':'alert')}>{result}</small></h2>
 <div className="body">{live?<>{run?<><p>任务时间　{fmt(run.time)}　{run.task_id.slice(0,8)}</p>
-{run.steps.map((s,i)=><div className="model" key={i}><b>{['升级前','升级后','修复后'][i]}</b><code>{level(s.level,s.ignored)}</code><span>探针退出码 {s.probeExit}</span><span className="ml-auto">{titleOf(s.diagnosis)}</span></div>)}</>:<p>尚无此场景的实测记录。点击「开始云端检测」将调用 verify_migration 和 audit_runs。仅操作隔离副本，不修改 GitHub。</p>}</>:item?<><p>{item.time}　 ·　 outbox / {item.id.slice(0,8)}…</p>
+{run.steps.map((s,i)=><div className="model" key={i}><b>{['升级前','升级后','修复后'][i]}</b><code>{level(s.level,s.ignored)}</code><span>探针退出码 {s.probeExit}</span><span className="ml-auto">{titleOf(s.diagnosis)}</span></div>)}</>:<p>{exhibitionMode?'此场景暂无公开回执。请选择「规则级别下降」查看已验收的完整记录。':'尚无此场景的实测记录。点击「开始云端检测」将调用 verify_migration 和 audit_runs。仅操作隔离副本，不修改 GitHub。'}</p>}</>:item?<><p>{item.time}　 ·　 outbox / {item.id.slice(0,8)}…</p>
 <div className="code"><div><b>JSON</b> inbox / request.evidence</div>
 <pre>  effectiveSeverity　 {String(e?.effectiveSeverity)}　 {e&&level(e.effectiveSeverity,e.ignored)}</pre>
 <pre>  ignored　　　　　 {String(e?.ignored)}</pre>
 <pre>  probeExit　　　　 {e?.probeExit}</pre></div>
 <p>{item.verified?'输入文件 SHA-256 与回执一致':'摘要未验证'}　·　{rows.length} 份同场景回执</p></>:<p>未找到记录</p>}
-<div className="actions"><button className="light" onClick={()=>open('执行记录')}>切换记录 <ChevronRight/></button><button disabled={!!busy} className="solid" onClick={()=>{filterBy(-1);mode(!live);choose('');error('')}}>{live?'查看 OBS 历史':'切换实时检测'}</button></div>
+<div className="actions"><button className="light" onClick={()=>open('执行记录')}>切换记录 <ChevronRight/></button><button disabled={!!busy} className="solid" onClick={()=>{filterBy(-1);mode(!live);choose('');error('')}}>{live?'查看 OBS 历史':exhibitionMode?'查看 MCP 实测回放':'切换实时检测'}</button></div>
 </div></article>
 <article><h2><FlaskConical/>{live?'审计与模型复核':'模型分析'}<small className="ml-auto">{live?'audit_runs':'历史回执'}</small></h2>
 <div className="body">{live?<><p>{run?'审计状态　'+run.status:'等待 MCP 实测结果'}</p> {run&&<div className="facts"><p>工作流　{run.workflow}</p><p>任务编号　{run.task_id}</p>{run.patch_ids.map(id=><p key={id}>补丁编号　{id}</p>)}</div>}<p>{receipt?state(receipt):run?.reviewError||data.progress||'等待云端回执'}</p>{votes.map(m=><div className="model" key={m.model}>{m.model}<span className="ml-auto">{m.status==='ok'?titleOf(m.verdict):m.status}</span></div>)}{receipt?.result.decision&&<p>仲裁　{receipt.result.decision==='corroborated'?'与执行证据一致':receipt.result.decision}</p>}</>:votes.length?votes.map((m,i)=><button key={i} className="model" onClick={()=>open('模型分析')}><strong>{m.model[0].toUpperCase()}</strong>{m.model}<span className="ml-auto">{m.status==='ok'?titleOf(m.verdict):m.status}</span><ChevronRight/></button>):<p>未收到逐模型判断。{result}，不推测具体失败模型。</p>}
 <div className="verdict"><ShieldCheck/><div><b>{live?'复验与审计':'回执结论'}</b><p>{live?run?done+' · 补丁 '+run.patch_ids.length+' 个':'未执行':item?.result.decision==='corroborated'?'模型判断与执行证据一致 · '+titleOf(item.result.observed):item?.result.observed?titleOf(item.result.observed):result}</p></div></div></div></article></div>
 </section>}</main>
 <dialog ref={dialog}><h2>{panel}<button className="ml-auto" onClick={()=>dialog.current?.close()}>关闭 ×</button></h2><div className="body">
-{panel==='导入项目'?<GithubImport onImported={value=>{clearImport();setTask(value);dialog.current?.close()}}/>:task&&panel==='执行记录'?<p>{behavior?fmt(behavior.time)+' · 本次 ESLint 双版本实测 · '+behavior.id:project?fmt(project.time)+' · 本次比较完成':importProgress||'已导入，等待开始检测'}</p>:task&&panel==='模型分析'?<p>导入任务使用 ESLint 实测、文件比较或报告比较。三模型复核适用于左侧的云端检测场景。</p>:task&&panel==='证据中心'?behavior||project?<>{behavior?<BehaviorResults result={behavior}/>:project&&<ProjectResult project={project}/>}<a className="solid" download="sentinel-import-evidence.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(behavior||project,null,2))}><Download/>下载本次检测证据</a></>:<p>开始检测后生成证据。</p>:panel==='连接 OBS'?<><p>填写有权读取项目桶 inbox、outbox 并写入 inbox 的 OBS 凭据。长期 AK/SK 请留空安全令牌并勾选保存。</p><form ref={obsForm} className="body" autoComplete="off" onSubmit={e=>{e.preventDefault();void connectObs()}}>{[['ak','OBS AK'],['sk','OBS SK'],['token','安全令牌（仅临时凭据填写）']].map(([name,label])=><input key={name} name={name} type="password" placeholder={label} aria-label={label} required={name!=='token'}/>) }<label><input name="remember" type="checkbox" defaultChecked/> 保存长期凭据，下次启动自动连接</label><button className="solid" disabled={!!busy}>{busy||'连接并同步'}</button></form><p role="alert">{problem}</p></>:panel==='连接 MCP'?<><p>sentinel-v4-mcp · Latest<br/>运行时 API Key 只用于本机服务连接华为云，勾选保存后，下次启动会自动验证工具列表。</p><input aria-label="运行时 API Key" type="password" autoComplete="off" placeholder="输入运行时 API Key" ref={key}/><label><input ref={rememberMcp} type="checkbox" defaultChecked/> 保存 API Key，下次启动自动连接</label><button disabled={!!busy} className="solid" onClick={()=>send(true)}>验证连接</button><p role="alert">{problem}</p></>:panel==='帮助中心'?<p>连接 OBS 后每 30 秒同步历史回执。环图统计全部批次，点击图例筛选对应场景。点击执行记录查看早期失败。MCP 需先连接再运行，自动执行受限修复和复验。刷新后可读本地任务记录。</p>:panel==='执行记录'?<>{live?data.runs.map(r=><button disabled={!!busy} key={r.task_id} onClick={()=>{change(cases.findIndex(c=>c[1]===r.scenario));choose(r.task_id);dialog.current?.close()}}>{fmt(r.time)}　{r.scenario}　{r.status}</button>):all.map(r=><button className="model" key={r.id} onClick={()=>{change(idxOf(r));choose(r.id);filterBy(-1);dialog.current?.close()}}>{r.time.slice(-8)}　{cases[idxOf(r)]?.[0]}<span className="ml-auto">{state(r)}</span></button>)}{live&&!data.runs.length&&'尚无 MCP 记录'}</>:panel==='模型分析'&&live?<pre>{receipt?JSON.stringify(receipt.result,null,2):run?.reviewError||'尚无云端回执'}</pre>:record?<><pre>{JSON.stringify(panel==='模型分析'?item?.result:record,null,2)}</pre><a className="solid" download={(live?run.task_id:item.id)+'.json'} href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(record,null,2))}><Download/>下载记录</a></>:'尚无结果'}
+{panel==='导入项目'?<GithubImport onImported={value=>{clearImport();setTask(value);dialog.current?.close()}}/>:task&&panel==='执行记录'?<p>{behavior?fmt(behavior.time)+' · 本次 ESLint 双版本实测 · '+behavior.id:project?fmt(project.time)+' · 本次比较完成':importProgress||'已导入，等待开始检测'}</p>:task&&panel==='模型分析'?<p>导入任务使用 ESLint 实测、文件比较或报告比较。三模型复核适用于左侧的云端检测场景。</p>:task&&panel==='证据中心'?behavior||project?<>{behavior?<BehaviorResults result={behavior}/>:project&&<ProjectResult project={project}/>}<a className="solid" download="sentinel-import-evidence.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(behavior||project,null,2))}><Download/>下载本次检测证据</a></>:<p>开始检测后生成证据。</p>:panel==='连接 OBS'?<><p>填写有权读取项目桶 inbox、outbox 并写入 inbox 的 OBS 凭据。长期 AK/SK 请留空安全令牌并勾选保存。</p><form ref={obsForm} className="body" autoComplete="off" onSubmit={e=>{e.preventDefault();void connectObs()}}>{[['ak','OBS AK'],['sk','OBS SK'],['token','安全令牌（仅临时凭据填写）']].map(([name,label])=><input key={name} name={name} type="password" placeholder={label} aria-label={label} required={name!=='token'}/>) }<label><input name="remember" type="checkbox" defaultChecked/> 保存长期凭据，下次启动自动连接</label><button className="solid" disabled={!!busy}>{busy||'连接并同步'}</button></form><p role="alert">{problem}</p></>:panel==='连接 MCP'?<><p>sentinel-v4-mcp · Latest<br/>运行时 API Key 只用于本机服务连接华为云，勾选保存后，下次启动会自动验证工具列表。</p><input aria-label="运行时 API Key" type="password" autoComplete="off" placeholder="输入运行时 API Key" ref={key}/><label><input ref={rememberMcp} type="checkbox" defaultChecked/> 保存 API Key，下次启动自动连接</label><button disabled={!!busy} className="solid" onClick={()=>send(true)}>验证连接</button><p role="alert">{problem}</p></>:panel==='帮助中心'?<p>{exhibitionMode?'这里展示已校验并发布的真实云端回执。云端实时检测上线前，可以使用「导入项目」在浏览器内实测 JavaScript。':'连接 OBS 后每 30 秒同步历史回执。环图统计全部批次，点击图例筛选对应场景。点击执行记录查看早期失败。MCP 需先连接再运行，自动执行受限修复和复验。刷新后可读本地任务记录。'}</p>:panel==='执行记录'?<>{live?data.runs.map(r=><button disabled={!!busy} key={r.task_id} onClick={()=>{change(cases.findIndex(c=>c[1]===r.scenario));choose(r.task_id);dialog.current?.close()}}>{fmt(r.time)}　{r.scenario}　{r.status}</button>):all.map(r=><button className="model" key={r.id} onClick={()=>{change(idxOf(r));choose(r.id);filterBy(-1);dialog.current?.close()}}>{r.time.slice(-8)}　{cases[idxOf(r)]?.[0]}<span className="ml-auto">{state(r)}</span></button>)}{live&&!data.runs.length&&'尚无 MCP 记录'}</>:panel==='模型分析'&&live?<pre>{receipt?JSON.stringify(receipt.result,null,2):run?.reviewError||'尚无云端回执'}</pre>:record?<><pre>{JSON.stringify(panel==='模型分析'?item?.result:record,null,2)}</pre><a className="solid" download={(live?run.task_id:item.id)+'.json'} href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(record,null,2))}><Download/>下载记录</a></>:'尚无结果'}
 </div></dialog></div>}
 createRoot(document.getElementById('root')!).render(<App/>)
