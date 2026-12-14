@@ -76,7 +76,7 @@ app.addHook('onRequest',async(req,res)=>{
  if(publicMode&&req.method==='POST'&&req.url!=='/api/run')return res.code(404).send({})
  if(req.headers.host!==host||req.method==='POST'&&(req.headers.origin!==origin||req.headers['x-sentinel']!=='local'))return res.code(403).send({})
 })
-app.get('/',async(_,res)=>res.type('text/html').send(readFileSync(join(root,'dist/index.html'))))
+app.get('/',async(_,res)=>res.type('text/html; charset=utf-8').send(readFileSync(join(root,'dist/index.html'))))
 let busy=false,connected=false,obs,progress='',syncError='',syncing=false
 let mcpRestoreError=''
 function save(id,input,output,time){

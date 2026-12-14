@@ -2,6 +2,10 @@ import {Github,Radar,Cpu,Sparkles} from 'lucide-react'
 import {useState,useRef,useEffect} from 'react'
 import {createRoot} from 'react-dom/client'
 import {ShieldCheck,Layers,Play,ArrowDownRight,Power,FolderSearch,FileX,CheckCircle2,TriangleAlert,ChevronRight,RotateCcw,WandSparkles,Download,BookOpen,GitBranch,ArrowUpRight,Activity,Box,FlaskConical} from 'lucide-react'
+import {compareReports,type ReportComparison} from './report-compare'
+import {compareProjectFiles} from './project-files'
+import {runBehavior,type BehaviorInput,type BehaviorResult} from './behavior'
+import importExamples from './import-examples.json'
 import './style.css'
 const cases=[
 ['规则级别下降','injected-severity-drop','warn','规则降为警告，含 debugger 的文件仍可通过 CI。','rule-severity-changed'],
@@ -20,14 +24,165 @@ const level=(n:number|string|null,ignored:boolean)=>ignored?'文件忽略':n===n
 const state=(r:Receipt)=>!r.verified?'摘要未核实':r.result.http?'HTTP '+r.result.http:r.result.status==='received'?'收到判断':r.result.status==='runtime_error'?'运行时异常':'复核失败'
 const fmt=(s:string)=>new Date(s).toLocaleString('zh-CN',{hour12:false})
 async function api(action:string,body?:object){
- const headers={'X-Sentinel':'local','Content-Type':'application/json','X-Sentinel-Access':sessionStorage.getItem('sentinel-access')||''}
+ const headers={'X-Sentinel':'local','Content-Type':'application/json'}
  const response=await fetch('/api/'+action,body?{method:'POST',headers,body:JSON.stringify(body)}:{headers})
  const v=await response.json()
- if(response.status===401)sessionStorage.removeItem('sentinel-access')
+
  if(!response.ok)throw Error(v.error||'服务请求失败')
  return v
 }
+async function ensureAccess(){
+ const status=await api('data')
+ if(!status.publicMode||status.authorized)return true
+ const code=window.prompt('输入检测访问码。验证后，此浏览器 7 天内无需再输入。')
+ if(!code)return false
+ await api('access',{code:code.trim()})
+ return true
+}
+type GithubSnapshot={revision:string,name?:string,version?:string,eslint:string|null}
+type GithubResult={url?:string,title?:string,repo:string,baseline:GithubSnapshot,candidate:GithubSnapshot,changes:{name:string,status:string}[]}
+type Project=({kind:'github',data:GithubResult,source?:string}|{kind:'report',data:ReportComparison})&{time:string,sample?:boolean}
+type ImportTask={label:string,description:string,run:(progress:(step:string)=>void)=>Promise<Project|BehaviorResult>}
+const sampleSource='export function calculateTotal(price, quantity) {\n  debugger;\n  return price * quantity;\n}\n'
+const probes=[
+ {label:'规则降级',filename:'checkout.js',source:sampleSource,before:'error',after:'warn'},
+ {label:'规则关闭',filename:'logger.js',source:'export function log(value) {\n  debugger;\n  return String(value);\n}\n',before:'error',after:'off'},
+ {label:'正常升级',filename:'format.js',source:'export const format = value => String(value);\n',before:'error',after:'error'}
+] satisfies (BehaviorInput&{label:string})[]
+function sampleJson(name:string,data:unknown){
+ return new File([JSON.stringify(data,null,2)],name,{type:'application/json'})
+}
+function sampleProject(after:boolean){
+ return [
+  sampleJson('package.json',{name:'eslint-upgrade-example',version:after?'1.1.0':'1.0.0',devDependencies:{eslint:after?'^9.0.0':'^8.57.1'}}),
+  sampleJson('.eslintrc.json',{rules:{'no-debugger':after?'warn':'error'}})
+ ]
+}
+function sampleReport(after:boolean){
+ return sampleJson(after?'升级后示例报告.json':'升级前示例报告.json',[
+  {filePath:'src/demo.js',messages:[{ruleId:'no-debugger',severity:after?1:2,message:'检测到 debugger 语句'}]},
+  {filePath:after?'src/new.js':'src/old.js',messages:[]}
+ ])
+}
+function GithubImport({onImported}:{onImported:(task:ImportTask)=>void}){
+ const [method,setMethod]=useState<'pr'|'commits'|'gitee'|'gitlab'|'files'|'reports'|'behavior'>('behavior')
+ const [probe,setProbe]=useState(0)
+ const [source,setSource]=useState(''),[filename,setFilename]=useState('输入.js')
+ const [beforeRule,setBeforeRule]=useState<BehaviorInput['before']>('error'),[afterRule,setAfterRule]=useState<BehaviorInput['after']>('warn')
+ const oldFiles=useRef<HTMLInputElement>(null),newFiles=useRef<HTMLInputElement>(null)
+ const repositorySource=method==='gitee'?'Gitee':method==='gitlab'?'GitLab':'GitHub'
+ const [repositories,setRepositories]=useState({gitee:{repository:'',before:'',after:''},gitlab:{repository:'',before:'',after:''}})
+ const [pullRequest,setPullRequest]=useState('')
+ const oldReport=useRef<HTMLInputElement>(null),newReport=useRef<HTMLInputElement>(null)
+ const oldRoot=useRef<HTMLInputElement>(null),newRoot=useRef<HTMLInputElement>(null)
+ const [fields,fill]=useState({repository:'',before:'',after:''})
+ const repoFields=method==='gitee'||method==='gitlab'?repositories[method]:fields
+ function updateRepo(key:keyof typeof fields,value:string){
+  if(method==='gitee'||method==='gitlab')setRepositories(previous=>({...previous,[method]:{...previous[method],[key]:value}}))
+  else fill(previous=>({...previous,[key]:value}))
+ }
+ const [error,setError]=useState('')
+ function stage(sample=false){
+  setError('')
+  const prepare=(label:string,description:string,run:ImportTask['run'])=>onImported({label,description,run})
+  try{
+   if(method==='behavior'){
+    const input=sample?probes[probe]:{filename,source,before:beforeRule,after:afterRule}
+    if(!input.source.trim())throw Error('请上传或输入 JavaScript')
+    prepare(input.filename,'对同一份源码分别运行 ESLint 8 和 ESLint 9，并比较 no-debugger 诊断。',progress=>runBehavior(input,progress))
+   }else if(method==='reports'){
+    const before=sample?sampleReport(false):oldReport.current?.files?.[0],after=sample?sampleReport(true):newReport.current?.files?.[0]
+    if(!before||!after)throw Error('请选择两份 ESLint JSON 报告')
+    const [beforeRoot,afterRoot]=sample?['','']:[oldRoot.current?.value||'',newRoot.current?.value||'']
+    prepare('ESLint 报告',before.name+' → '+after.name+'。开始后比较两份报告的诊断。',async()=>({kind:'report',data:await compareReports(before,after,beforeRoot,afterRoot),sample,time:new Date().toISOString()}))
+   }else if(method==='files'){
+    const before=sample?sampleProject(false):Array.from(oldFiles.current?.files||[]),after=sample?sampleProject(true):Array.from(newFiles.current?.files||[])
+    prepare('项目文件',before.length+' 份升级前文件 → '+after.length+' 份升级后文件。开始后比较依赖和配置。',async()=>({kind:'github',source:'本机项目文件',data:await compareProjectFiles(before,after),sample,time:new Date().toISOString()}))
+   }else{
+    const example=importExamples[method]
+    const host={GitHub:'github.com',Gitee:'gitee.com',GitLab:'gitlab.com'}[repositorySource]
+    const repo=sample?{repository:'https://'+host+'/'+example.repo,before:example.before,after:example.after}:repoFields
+    const request=method==='pr'?{pullRequest:sample?importExamples.pr.url:pullRequest}:repo
+    prepare(repositorySource,'开始后重新向平台读取两个版本，并比较依赖和配置。',async()=>{
+     if(!await ensureAccess())throw Error('已取消访问验证，可以再次点击开始检测。')
+     return {kind:'github',source:repositorySource,data:await api('github-inspect',{...request,provider:repositorySource}),sample,time:new Date().toISOString()}
+    })
+   }
+  }catch(err){setError((err as Error).message)}
+ }
+ const labels={behavior:'JavaScript 实测',commits:'GitHub 仓库',pr:'GitHub 合并请求',gitee:'Gitee 仓库',gitlab:'GitLab 仓库',files:'上传项目文件',reports:'ESLint 报告'}
+ return <><div className="modes import-modes">{(['behavior','commits','pr','gitee','gitlab','files','reports'] as const).map(key=><button key={key} aria-pressed={method===key} onClick={()=>{setMethod(key);setError('')}}>{labels[key]}</button>)}</div>
+ <form className="github-form" onSubmit={e=>{e.preventDefault();stage()}}>
+ {method==='behavior'?<>
+ <p>上传或粘贴 JavaScript，选择升级前后的规则级别。点击开始后，在浏览器解析和检查源码。</p>
+ <label>内置 JavaScript 示例<select value={probe} onChange={e=>setProbe(Number(e.target.value))}>{probes.map((example,index)=><option key={example.label} value={index}>{example.label}</option>)}</select></label>
+ <label>JavaScript 文件<input type="file" accept=".js,.mjs,.cjs" onChange={async e=>{
+  const file=e.currentTarget.files?.[0]
+  if(!file)return
+  setError('')
+  try{if(file.size>128*1024)throw Error('文件大小最多 128 KB');setSource(await file.text());setFilename(file.name)}catch(err){setError((err as Error).message)}
+ }}/></label>
+ <label>JavaScript 源码<textarea rows={5} value={source} onChange={e=>setSource(e.target.value)} /></label>
+ <label>升级前 · ESLint 8<select value={beforeRule} onChange={e=>setBeforeRule(e.target.value as BehaviorInput['before'])}><option value="error">错误</option><option value="warn">警告</option><option value="off">关闭</option></select></label>
+ <label>升级后 · ESLint 9<select value={afterRule} onChange={e=>setAfterRule(e.target.value as BehaviorInput['after'])}><option value="error">错误</option><option value="warn">警告</option><option value="off">关闭</option></select></label>
+ </>:method==='pr'?<><p>粘贴公开的 GitHub 合并请求链接，自动对比升级前后的依赖和配置。</p><label>GitHub 合并请求链接<input value={pullRequest} required onChange={e=>setPullRequest(e.target.value.trim())} placeholder="https://github.com/组织名/仓库名/pull/123"/></label></>:method==='commits'||method==='gitee'||method==='gitlab'?<>{(['repository','before','after'] as const).map((key,i)=><label key={key}>{[repositorySource+' 仓库网址','升级前提交编号','升级后提交编号'][i]}<input value={repoFields[key]} required onChange={e=>updateRepo(key,e.target.value.trim())} placeholder={i?'完整 40 位提交编号':'https://'+({GitHub:'github.com',Gitee:'gitee.com',GitLab:'gitlab.com'}[repositorySource])+'/组织名/仓库名'}/></label>)}</>:method==='files'?<>
+ <p>升级前后各选一组项目文件。每组需要 package.json，可同时选择 ESLint 配置和锁文件。文件在浏览器内比较。</p>
+ <label>升级前项目文件<input type="file" multiple required ref={oldFiles}/></label>
+ <label>升级后项目文件<input type="file" multiple required ref={newFiles}/></label>
+ </>:<>
+ <p>选择升级前、升级后的两份 ESLint JSON 报告。请使用相同检查参数。只有报告来自不同目录时，才需要填下面的根目录。</p>
+ <label>升级前报告<input type="file" accept=".json,application/json" required ref={oldReport}/></label><label>升级后报告<input type="file" accept=".json,application/json" required ref={newReport}/></label>
+ <label>升级前报告根目录（可选）<input ref={oldRoot} placeholder="例如 /runner/baseline"/></label><label>升级后报告根目录（可选）<input ref={newRoot} placeholder="例如 /runner/candidate"/></label>
+ </>}
+ <div className="actions"><button type="button" className="light" onClick={()=>stage(true)}>导入示例</button><button type="submit" className="solid">确认导入</button></div>
+ </form>{error&&<p role="alert">{error}</p>}</>
+}
+function ProjectResult({project}:{project:Project}){
+ if(project.kind==='github'){
+  const {repo,url,title,baseline,candidate,changes}=project.data
+  return <div className="github-result"><b>{repo}{title?' · '+title:''}</b>
+  {url&&<a href={url} target="_blank" rel="noreferrer">查看 GitHub PR <ArrowUpRight/></a>}
+  <div className="github-versions">{[baseline,candidate].map((v,i)=><div key={i} className="facts"><b>{i?'升级后':'升级前'} · {v.version||'无项目版本'}</b><p>ESLint 依赖　{v.eslint||'未声明'}</p><code>{v.revision}</code></div>)}</div>
+  {changes.length?changes.map(c=><div className="model" key={c.name}><code>{c.name}</code><span className="ml-auto">{c.status}</span></div>):<p>根目录未发现支持的 ESLint 配置或锁文件。</p>}
+  <p>已完成文件比较。行为探针、自动修复与三模型复核尚未运行。</p></div>
+ }
+ const {before,after,comparableCount,onlyBefore,onlyAfter,coverageWarnings,changes}=project.data
+ return <div className="github-result"><b>{before} → {after}</b>
+ <p>共同可比较文件 {comparableCount}，仅升级前 {onlyBefore.length}，仅升级后 {onlyAfter.length}，存在无规则诊断而排除 {coverageWarnings.length}。</p>
+ <p>仅在一份报告出现的文件不计入规则变化。报告未提供运行参数，比较结果取决于两次检查的配置和范围。</p>
+ {[['仅升级前',onlyBefore],['仅升级后',onlyAfter],['需核查覆盖范围',coverageWarnings]].map(([label,files])=>Array.isArray(files)&&files.length>0&&<details key={String(label)}><summary>{label} · {files.length} 个文件</summary><ul>{files.slice(0,100).map(file=><li key={file}>{file}</li>)}</ul></details>)}
+ {changes.slice(0,100).map(c=><div className="model" key={c.rule}><code>{c.rule}</code><span className="ml-auto">{c.before.errors} 错误 / {c.before.warnings} 警告 → {c.after.errors} 错误 / {c.after.warnings} 警告</span></div>)}
+ {changes.length>100&&<p>详细证据可导出全部 {changes.length} 条规则变化。</p>}
+ {!changes.length&&<p>{comparableCount?'共同文件未发现规则诊断数量变化。':'没有可比较的共同文件。'}</p>}</div>
+}
+function BehaviorResults({result}:{result:BehaviorResult}){
+ return <>
+  <p>{fmt(result.time)} · 本次运行 {result.id}</p>
+  <p>源码 SHA-256　<code>{result.sha256}</code></p>
+  {result.checks.map((check,i)=><div className="facts" key={check.version}>
+   <b>{i?'升级后':'升级前'} · ESLint {check.version} · no-debugger = {check.rule}</b>
+   <p>{check.errors} 条错误 · {check.warnings} 条警告</p>
+   {check.messages.map((message,index)=><p key={index}>第 {message.line} 行，第 {message.column} 列 · {message.ruleId||'解析错误'} · {message.message}</p>)}
+  </div>)}
+  <p>{result.conclusion}</p>
+ </>
+}
 function App(){
+ const [task,setTask]=useState<ImportTask|null>(null)
+ const [behavior,setBehavior]=useState<BehaviorResult|null>(null)
+ const [importProgress,setImportProgress]=useState(''),[importError,setImportError]=useState('')
+ function clearImport(){setTask(null);setBehavior(null);setProject(null);setImportError('')}
+ async function startImport(){
+  if(!task||importProgress)return
+  setProject(null);setBehavior(null);setImportError('');setImportProgress('正在检测…')
+  try{
+   const result=await task.run(setImportProgress)
+   if(result.kind==='behavior')setBehavior(result)
+   else setProject(result)
+  }catch(err){setImportError((err as Error).message)}
+  finally{setImportProgress('')}
+ }
+ const [project,setProject]=useState<Project|null>(null)
  const [data,update]=useState<Data>({history:[],runs:[],configured:false,connected:false})
  const [idx,select]=useState(0),[live,mode]=useState(false),[chosen,choose]=useState(''),[busy,wait]=useState(''),[problem,error]=useState(''),[panel,set]=useState(''),[filter,filterBy]=useState(-1)
  const dialog=useRef<HTMLDialogElement>(null),key=useRef<HTMLInputElement>(null),rememberMcp=useRef<HTMLInputElement>(null)
@@ -35,7 +190,7 @@ function App(){
  const refresh=async()=>update(await api('data'))
  useEffect(()=>{refresh().catch(()=>error('服务不可用，请通过本机服务地址打开'));const timer=setInterval(()=>refresh().catch(()=>{}),2500);return()=>clearInterval(timer)},[])
  function open(name:string){set(name);dialog.current?.showModal()}
- function change(i:number){select(i);choose('');error('')}
+ function change(i:number){clearImport();select(i);choose('');error('')}
  function groupFilter(i:number){
  if(busy)return
  if(filter===i){filterBy(-1);return}
@@ -58,10 +213,9 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  if(busy)return
  if(!connect&&!data.connected){if(data.publicMode)error('云端 MCP 尚未就绪');else open('连接 MCP');return}
  if(!connect&&!data.obsConnected){if(data.publicMode)error('云端 OBS 尚未就绪');else open('连接 OBS');return}
- if(!connect&&data.publicMode&&!sessionStorage.getItem('sentinel-access')){
-  const code=window.prompt('输入检测访问码')
-  if(!code)return
-  sessionStorage.setItem('sentinel-access',code)
+ if(!connect&&data.publicMode){
+  try{if(!await ensureAccess())return}
+  catch(err){error((err as Error).message);return}
  }
  wait(connect?'验证连接中':'等待 MCP 检测和审计');error('')
  try{
@@ -97,16 +251,22 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  return <div className="shell t0 contrast" style={{'--rail':'#103f40','--page':'#e1f1eb','--accent':'#08665f','--pop':'#ff814b','--ink':'#153b39','--side':'#f7faf6'} as React.CSSProperties}>
  <aside><div className="brand"><span className="mark"><Layers/></span><div>升级前哨<small>Upgrade Sentinel</small></div></div>
  <label>功能导航</label>
- {['智能工作台','执行记录','模型分析','证据中心'].map((t,i)=>{const Icon=[Box,Activity,FlaskConical,BookOpen][i];return <button key={t} className={i===0?'active':''} onClick={()=>i?open(t):filterBy(-1)}><Icon/>{t}</button>})}
+ {['智能工作台','导入项目','执行记录','模型分析','证据中心'].map(t=>{const Icon=({智能工作台:Box,导入项目:Github,执行记录:Activity,模型分析:FlaskConical,证据中心:BookOpen})[t]||Box;return <button key={t} className={t==='智能工作台'?'active':''} disabled={t==='导入项目'&&!!importProgress} onClick={()=>t==='智能工作台'?filterBy(-1):open(t)}><Icon/>{t}</button>})}
  <label>检测场景 <button onClick={()=>filterBy(-1)}>{filter<0?'05':'全部'}</button></label>
- {cases.map(([s],i)=>{const Icon=icons[i];if(filter>=0&&!all.some(r=>idxOf(r)===i&&Number(r.result.status!=='received')===filter))return null;return <button key={s} disabled={!!busy} className={idx===i?'picked':''} onClick={()=>change(i)}><Icon/>{s}{idx===i&&<ChevronRight className="ml-auto"/>}</button>})}
+ {cases.map(([s],i)=>{const Icon=icons[i];if(filter>=0&&!all.some(r=>idxOf(r)===i&&Number(r.result.status!=='received')===filter))return null;return <button key={s} disabled={!!busy||!!importProgress} className={idx===i?'picked':''} onClick={()=>change(i)}><Icon/>{s}{idx===i&&<ChevronRight className="ml-auto"/>}</button>})}
  <div className="stats"><b>OBS 回执 · 全部批次</b><div className="chart"><div className="donut"><svg viewBox="0 0 100 100">{counts.map((n,i)=><circle key={i} cx="50" cy="50" r="41" fill="none" stroke={colors[i]} strokeWidth="12" pathLength="100" strokeDasharray={Math.max(0,n*100/(all.length||1)-1)+' 100'} strokeDashoffset={i?-counts[0]*100/(all.length||1):0} onClick={()=>groupFilter(i)}/>)}</svg><button onClick={()=>filterBy(-1)}>{all.length}</button></div>
  <div className="legend">{['有判断','失败'].map((s,i)=><button key={i} aria-pressed={filter===i} onClick={()=>groupFilter(i)}><i style={{background:colors[i]}}/>{s}<b>{counts[i]}</b></button>)}</div></div></div>
  <button onClick={()=>open('帮助中心')}><BookOpen/>帮助中心</button></aside>
- <main><header><GitBranch/> eslint-demo <ChevronRight/> <span>ESLint 8 → 9</span>
- <div className="modes ml-auto">{['OBS 历史回放','MCP 实时检测'].map((t,i)=><button key={t} disabled={!!busy} aria-pressed={live===!!i} onClick={()=>{filterBy(-1);mode(!!i);choose('');error('')}}>{t}</button>)}</div>
+ <main><header><GitBranch/> {task?.label||'eslint-demo'} <ChevronRight/> <span>{task?'当前导入任务':'ESLint 8 → 9'}</span>
+ <div className="modes ml-auto">{['OBS 历史回放','MCP 实时检测'].map((t,i)=><button key={t} disabled={!!busy||!!importProgress} aria-pressed={!task&&live===!!i} onClick={()=>{clearImport();filterBy(-1);mode(!!i);choose('');error('')}}>{t}</button>)}</div>
  <button disabled={data.publicMode} onClick={()=>open('连接 OBS')}><small>{data.obsConnected?'OBS 已连接':'连接 OBS'}</small></button><button disabled={data.publicMode} onClick={()=>open('连接 MCP')}><small>{data.connected?'MCP 已验证':'连接 MCP'}</small></button><a href="https://github.com/workyy-SVG/Huawei-ICT-2026-Track2/tree/sentinel-v4-mcp" target="_blank" rel="noreferrer"><Github/>GitHub</a></header>
- <section><div className="title"><div><h1>智能工作台</h1><p>{live?'AgentArts · 隔离样例自动验证，完成后读取审计结果':'华为云 OBS · 贵阳一 · 历史回执（北京时间）'}</p></div>
+ {task?<section><div className="title"><div><h1>{task.label}</h1><p>{task.description}</p></div>
+ {(project||behavior)&&<button className="light ml-auto" onClick={()=>open('证据中心')}><Download/>导出证据</button>}
+ <button className="solid" disabled={!!importProgress} onClick={()=>void startImport()}><Play/>{importProgress||(project||behavior?'重新检测':'开始检测')}</button></div>
+ {importError&&<p role="alert">{importError}</p>}
+ <article><h2><Activity/>本次检测<small>{importProgress||(project||behavior?'已完成':'已导入 · 待检测')}</small></h2><div className="body" aria-live="polite">
+ {behavior?<BehaviorResults result={behavior}/>:project?<ProjectResult project={project}/>:<p>{importProgress||'输入已准备好。点击「开始检测」后生成本次结果。'}</p>}</div></article>
+ </section>:<section><div className="title"><div><h1>智能工作台</h1><p>{live?'AgentArts · 隔离样例自动验证，完成后读取审计结果':'华为云 OBS · 贵阳一 · 历史回执（北京时间）'}</p></div>
  <button className="light ml-auto" onClick={()=>open('证据中心')}><Download/>导出证据</button>
  <button className="solid" disabled={!!busy} onClick={()=>live?send():open('执行记录')}>{live?<Play/>:<Layers/>}{data.progress||busy||(live?'开始检测':'查看全部回执')}</button></div>
  {(problem||data.syncError||data.mcpRestoreError)&&<p role="alert">{problem||data.syncError||data.mcpRestoreError}</p>}
@@ -126,8 +286,8 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
 <article><h2><FlaskConical/>{live?'审计与模型复核':'模型分析'}<small className="ml-auto">{live?'audit_runs':'历史回执'}</small></h2>
 <div className="body">{live?<><p>{run?'审计状态　'+run.status:'等待 MCP 实测结果'}</p> {run&&<div className="facts"><p>工作流　{run.workflow}</p><p>任务编号　{run.task_id}</p>{run.patch_ids.map(id=><p key={id}>补丁编号　{id}</p>)}</div>}<p>{receipt?state(receipt):run?.reviewError||data.progress||'等待云端回执'}</p>{votes.map(m=><div className="model" key={m.model}>{m.model}<span className="ml-auto">{m.status==='ok'?titleOf(m.verdict):m.status}</span></div>)}{receipt?.result.decision&&<p>仲裁　{receipt.result.decision==='corroborated'?'与执行证据一致':receipt.result.decision}</p>}</>:votes.length?votes.map((m,i)=><button key={i} className="model" onClick={()=>open('模型分析')}><strong>{m.model[0].toUpperCase()}</strong>{m.model}<span className="ml-auto">{m.status==='ok'?titleOf(m.verdict):m.status}</span><ChevronRight/></button>):<p>未收到逐模型判断。{result}，不推测具体失败模型。</p>}
 <div className="verdict"><ShieldCheck/><div><b>{live?'复验与审计':'回执结论'}</b><p>{live?run?done+' · 补丁 '+run.patch_ids.length+' 个':'未执行':item?.result.decision==='corroborated'?'模型判断与执行证据一致 · '+titleOf(item.result.observed):item?.result.observed?titleOf(item.result.observed):result}</p></div></div></div></article></div>
-</section></main>
+</section>}</main>
 <dialog ref={dialog}><h2>{panel}<button className="ml-auto" onClick={()=>dialog.current?.close()}>关闭 ×</button></h2><div className="body">
-{panel==='连接 OBS'?<><p>填写有权读取项目桶 inbox、outbox 并写入 inbox 的 OBS 凭据。长期 AK/SK 请留空安全令牌并勾选保存。</p><form ref={obsForm} className="body" autoComplete="off" onSubmit={e=>{e.preventDefault();void connectObs()}}>{[['ak','OBS AK'],['sk','OBS SK'],['token','安全令牌（仅临时凭据填写）']].map(([name,label])=><input key={name} name={name} type="password" placeholder={label} aria-label={label} required={name!=='token'}/>) }<label><input name="remember" type="checkbox" defaultChecked/> 保存长期凭据，下次启动自动连接</label><button className="solid" disabled={!!busy}>{busy||'连接并同步'}</button></form><p role="alert">{problem}</p></>:panel==='连接 MCP'?<><p>sentinel-v4-mcp · Latest<br/>运行时 API Key 只用于本机服务连接华为云，勾选保存后，下次启动会自动验证工具列表。</p><input aria-label="运行时 API Key" type="password" autoComplete="off" placeholder="输入运行时 API Key" ref={key}/><label><input ref={rememberMcp} type="checkbox" defaultChecked/> 保存 API Key，下次启动自动连接</label><button disabled={!!busy} className="solid" onClick={()=>send(true)}>验证连接</button><p role="alert">{problem}</p></>:panel==='帮助中心'?<p>连接 OBS 后每 30 秒同步历史回执。环图统计全部批次，点击图例筛选对应场景。点击执行记录查看早期失败。MCP 需先连接再运行，自动执行受限修复和复验。刷新后可读本地任务记录。</p>:panel==='执行记录'?<>{live?data.runs.map(r=><button disabled={!!busy} key={r.task_id} onClick={()=>{change(cases.findIndex(c=>c[1]===r.scenario));choose(r.task_id);dialog.current?.close()}}>{fmt(r.time)}　{r.scenario}　{r.status}</button>):all.map(r=><button className="model" key={r.id} onClick={()=>{change(idxOf(r));choose(r.id);filterBy(-1);dialog.current?.close()}}>{r.time.slice(-8)}　{cases[idxOf(r)]?.[0]}<span className="ml-auto">{state(r)}</span></button>)}{live&&!data.runs.length&&'尚无 MCP 记录'}</>:panel==='模型分析'&&live?<pre>{receipt?JSON.stringify(receipt.result,null,2):run?.reviewError||'尚无云端回执'}</pre>:record?<><pre>{JSON.stringify(panel==='模型分析'?item?.result:record,null,2)}</pre><a className="solid" download={(live?run.task_id:item.id)+'.json'} href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(record,null,2))}><Download/>下载记录</a></>:'尚无结果'}
+{panel==='导入项目'?<GithubImport onImported={value=>{clearImport();setTask(value);dialog.current?.close()}}/>:task&&panel==='执行记录'?<p>{behavior?fmt(behavior.time)+' · 本次 ESLint 双版本实测 · '+behavior.id:project?fmt(project.time)+' · 本次比较完成':importProgress||'已导入，等待开始检测'}</p>:task&&panel==='模型分析'?<p>导入任务使用 ESLint 实测、文件比较或报告比较。三模型复核适用于左侧的云端检测场景。</p>:task&&panel==='证据中心'?behavior||project?<>{behavior?<BehaviorResults result={behavior}/>:project&&<ProjectResult project={project}/>}<a className="solid" download="sentinel-import-evidence.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(behavior||project,null,2))}><Download/>下载本次检测证据</a></>:<p>开始检测后生成证据。</p>:panel==='连接 OBS'?<><p>填写有权读取项目桶 inbox、outbox 并写入 inbox 的 OBS 凭据。长期 AK/SK 请留空安全令牌并勾选保存。</p><form ref={obsForm} className="body" autoComplete="off" onSubmit={e=>{e.preventDefault();void connectObs()}}>{[['ak','OBS AK'],['sk','OBS SK'],['token','安全令牌（仅临时凭据填写）']].map(([name,label])=><input key={name} name={name} type="password" placeholder={label} aria-label={label} required={name!=='token'}/>) }<label><input name="remember" type="checkbox" defaultChecked/> 保存长期凭据，下次启动自动连接</label><button className="solid" disabled={!!busy}>{busy||'连接并同步'}</button></form><p role="alert">{problem}</p></>:panel==='连接 MCP'?<><p>sentinel-v4-mcp · Latest<br/>运行时 API Key 只用于本机服务连接华为云，勾选保存后，下次启动会自动验证工具列表。</p><input aria-label="运行时 API Key" type="password" autoComplete="off" placeholder="输入运行时 API Key" ref={key}/><label><input ref={rememberMcp} type="checkbox" defaultChecked/> 保存 API Key，下次启动自动连接</label><button disabled={!!busy} className="solid" onClick={()=>send(true)}>验证连接</button><p role="alert">{problem}</p></>:panel==='帮助中心'?<p>连接 OBS 后每 30 秒同步历史回执。环图统计全部批次，点击图例筛选对应场景。点击执行记录查看早期失败。MCP 需先连接再运行，自动执行受限修复和复验。刷新后可读本地任务记录。</p>:panel==='执行记录'?<>{live?data.runs.map(r=><button disabled={!!busy} key={r.task_id} onClick={()=>{change(cases.findIndex(c=>c[1]===r.scenario));choose(r.task_id);dialog.current?.close()}}>{fmt(r.time)}　{r.scenario}　{r.status}</button>):all.map(r=><button className="model" key={r.id} onClick={()=>{change(idxOf(r));choose(r.id);filterBy(-1);dialog.current?.close()}}>{r.time.slice(-8)}　{cases[idxOf(r)]?.[0]}<span className="ml-auto">{state(r)}</span></button>)}{live&&!data.runs.length&&'尚无 MCP 记录'}</>:panel==='模型分析'&&live?<pre>{receipt?JSON.stringify(receipt.result,null,2):run?.reviewError||'尚无云端回执'}</pre>:record?<><pre>{JSON.stringify(panel==='模型分析'?item?.result:record,null,2)}</pre><a className="solid" download={(live?run.task_id:item.id)+'.json'} href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(record,null,2))}><Download/>下载记录</a></>:'尚无结果'}
 </div></dialog></div>}
 createRoot(document.getElementById('root')!).render(<App/>)

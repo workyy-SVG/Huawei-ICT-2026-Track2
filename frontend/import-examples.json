@@ -1,0 +1,23 @@
+{
+  "gitee": {
+    "repo": "mirrors/axios",
+    "before": "f7adacdbaa569281253c8cfc623ad3f4dc909c60",
+    "after": "f6d2cf9763bfa124f15c2dc6a5d5d5d9d3e26169"
+  },
+  "commits": {
+    "repo": "eslint/eslint",
+    "before": "5b9414c501c58bfa85f41f96f821973c41e8ae74",
+    "after": "e0cbc50179adac1670f4e0bd9093387a51f4f42a"
+  },
+  "pr": {
+    "repo": "eslint/eslint",
+    "before": "2fbb04e9ba3566eb7160cd16c24c7805c0c07e5a",
+    "after": "51490697e75effc7ae611c7c4e06c09548e421be",
+    "url": "https://github.com/eslint/eslint/pull/21666"
+  },
+  "gitlab": {
+    "repo": "gitlab-org/gitlab-ui",
+    "before": "3e62aef9ab95716202d397959089faa62f659445",
+    "after": "560488d22bc53b6e97f9a7a4ed2f11f37534f18c"
+  }
+}
