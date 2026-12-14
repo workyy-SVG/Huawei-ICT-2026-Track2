@@ -39,18 +39,35 @@ async function api(action:string,body?:object){
  if(!response.ok)throw Error(v.error||'服务请求失败')
  return v
 }
-async function ensureAccess(){
- const status=await api('data')
- if(!status.publicMode||status.authorized)return true
- const code=window.prompt('输入检测访问码。验证后，此浏览器 7 天内无需再输入。')
- if(!code)return false
- await api('access',{code:code.trim()})
- return true
+function AccessForm({onFinish}:{onFinish:(allowed:boolean)=>void}){
+ const field=useRef<HTMLInputElement>(null)
+ const [checking,setChecking]=useState(false),[message,setMessage]=useState('')
+ return <form className="access-form" aria-label="检测访问验证" onSubmit={async event=>{
+  event.preventDefault()
+  const code=field.current?.value.trim()
+  if(!code||checking)return
+  setChecking(true);setMessage('')
+  try{await api('access',{code});onFinish(true)}
+  catch(err){setMessage((err as Error).message);setChecking(false);field.current?.focus()}
+ }}>
+  <div><b>输入检测访问码</b><p>验证后，此浏览器 7 天内可继续使用。已复制访问码的话，可以直接粘贴。</p></div>
+  <div className="access-input">
+   <input ref={field} autoFocus type="password" aria-label="检测访问码" autoComplete="current-password" maxLength={256} required disabled={checking}/>
+   <button type="button" className="light" disabled={checking} onClick={async()=>{
+    try{const value=(await navigator.clipboard.readText()).trim();if(field.current)field.current.value=value.slice(0,256);setMessage(value?'':'剪贴板中没有文本。')}
+    catch{setMessage('请在输入框按 Ctrl + V 粘贴访问码。')}
+    field.current?.focus()
+   }}>粘贴</button>
+   <button type="submit" className="solid" disabled={checking}>{checking?'正在验证…':'验证并继续'}</button>
+   <button type="button" className="light" disabled={checking} onClick={()=>onFinish(false)}>取消</button>
+  </div>
+  {message&&<p role="alert">{message}</p>}
+ </form>
 }
 type GithubSnapshot={revision:string,name?:string,version?:string,eslint:string|null}
 type GithubResult={url?:string,title?:string,repo:string,baseline:GithubSnapshot,candidate:GithubSnapshot,changes:{name:string,status:string}[]}
 type Project=({kind:'github',data:GithubResult,source?:string}|{kind:'report',data:ReportComparison})&{time:string,sample?:boolean}
-type ImportTask={label:string,description:string,run:(progress:(step:string)=>void)=>Promise<Project|BehaviorResult>}
+type ImportTask={label:string,description:string,requiresAccess?:boolean,run:(progress:(step:string)=>void)=>Promise<Project|BehaviorResult>}
 const sampleSource='export function calculateTotal(price, quantity) {\n  debugger;\n  return price * quantity;\n}\n'
 const probes=[
  {label:'规则降级',filename:'checkout.js',source:sampleSource,before:'error',after:'warn'},
@@ -92,7 +109,7 @@ function GithubImport({onImported}:{onImported:(task:ImportTask)=>void}){
  const [error,setError]=useState('')
  function stage(sample=false){
   setError('')
-  const prepare=(label:string,description:string,run:ImportTask['run'])=>onImported({label,description,run})
+  const prepare=(label:string,description:string,run:ImportTask['run'],requiresAccess=false)=>onImported({label,description,run,requiresAccess})
   try{
    if(method==='behavior'){
     const input=sample?probes[probe]:{filename,source,before:beforeRule,after:afterRule}
@@ -112,9 +129,8 @@ function GithubImport({onImported}:{onImported:(task:ImportTask)=>void}){
     const repo=sample?{repository:'https://'+host+'/'+example.repo,before:example.before,after:example.after}:repoFields
     const request=method==='pr'?{pullRequest:sample?importExamples.pr.url:pullRequest}:repo
     prepare(repositorySource,'开始后重新向平台读取两个版本，并比较依赖和配置。',async()=>{
-     if(!await ensureAccess())throw Error('已取消访问验证，可以再次点击开始检测。')
      return {kind:'github',source:repositorySource,data:await api('github-inspect',{...request,provider:repositorySource}),sample,time:new Date().toISOString()}
-    })
+    },!sample||!cloudMode)
    }
   }catch(err){setError((err as Error).message)}
  }
@@ -215,10 +231,26 @@ function App(){
  const [behavior,setBehavior]=useState<BehaviorResult|null>(null)
  const [importProgress,setImportProgress]=useState(''),[importError,setImportError]=useState('')
  function clearImport(){setTask(null);setBehavior(null);setProject(null);setImportError('')}
+ const [awaitingAccess,setAwaitingAccess]=useState(false)
+ const settleAccess=useRef<((allowed:boolean)=>void)|null>(null)
+ function finishAccess(allowed:boolean){
+  const resolve=settleAccess.current
+  settleAccess.current=null
+  setAwaitingAccess(false)
+  resolve?.(allowed)
+ }
+ async function ensureAccess(){
+  const status=await api('data')
+  if(!status.publicMode||status.authorized)return true
+  return new Promise<boolean>(resolve=>{settleAccess.current=resolve;setAwaitingAccess(true)})
+ }
  async function startImport(){
-  if(!task||importProgress)return
-  setProject(null);setBehavior(null);setImportError('');setImportProgress('正在检测…')
+  if(!task||importProgress||busy)return
+  setProject(null);setBehavior(null);setImportError('')
+  setImportProgress(task.requiresAccess?'正在检查访问权限…':'正在检测…')
   try{
+   if(task.requiresAccess&&!await ensureAccess())return
+   setImportProgress('正在检测…')
    const result=await task.run(setImportProgress)
    if(result.kind==='behavior')setBehavior(result)
    else setProject(result)
@@ -275,15 +307,13 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  const all=data.history,counts=[all.filter(r=>r.result.status==='received').length,all.filter(r=>r.result.status!=='received').length]
  const colors=['#08796c','#ef8852']
  async function send(connect=false){
- if(busy)return
+ if(busy||importProgress)return
  if(!connect&&!data.connected){if(data.publicMode)error('云端 MCP 尚未就绪');else open('连接 MCP');return}
  if(!connect&&!data.obsConnected){if(data.publicMode)error('云端 OBS 尚未就绪');else open('连接 OBS');return}
- if(!connect&&data.publicMode){
-  try{if(!await ensureAccess())return}
-  catch(err){error((err as Error).message);return}
- }
- wait(connect?'验证连接中':'等待 MCP 检测和审计');error('')
+ wait(connect?'验证连接中':'正在检查访问权限…');error('')
  try{
+ if(!connect&&data.publicMode&&!await ensureAccess())return
+ if(!connect)wait('等待 MCP 检测和审计')
  if(connect){filterBy(-1);const k=key.current?.value||'';if(key.current)key.current.value='';await api('connect',{key:k,remember:rememberMcp.current?.checked===true});dialog.current?.close();mode(true)}
  else{const r=await api('run',{scenario:cases[idx][1]});choose(r.task_id)}
  await refresh()
@@ -358,7 +388,7 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  <main><header><GitBranch/> {task?.label||'eslint-demo'} <ChevronRight/> <span>{task?'当前导入任务':'ESLint 8 → 9'}</span>
  <div className="modes ml-auto">{['OBS 历史回放',exhibitionMode?'MCP 实测回放':'MCP 实时检测'].map((t,i)=><button key={t} disabled={!!busy||!!importProgress} aria-pressed={!task&&live===!!i} onClick={()=>{clearImport();filterBy(-1);mode(!!i);choose('');error('');showResult(null)}}>{t}</button>)}</div>
  {exhibitionMode?<small>公开回执</small>:<><button disabled={data.publicMode} onClick={()=>open('连接 OBS')}><small>{data.obsConnected?'OBS 已连接':'连接 OBS'}</small></button><button disabled={data.publicMode} onClick={()=>open('连接 MCP')}><small>{data.connected?'MCP 已验证':'连接 MCP'}</small></button></>}<a href="https://github.com/workyy-SVG/Huawei-ICT-2026-Track2/tree/sentinel-v4-mcp" target="_blank" rel="noreferrer"><Github/>GitHub</a></header>
- {resultPage?<ResultWorkspace key={resultPage+'-'+(currentId||context)} page={resultPage} context={context}
+ {resultPage&&!awaitingAccess?<ResultWorkspace key={resultPage+'-'+(currentId||context)} page={resultPage} context={context}
   onBack={()=>showResult(null)}
   entries={resultPage==='执行记录'?executionEntries:resultPage==='模型分析'?modelEntries:evidenceEntries}
   recordPicker={resultPage==='执行记录'?recordPicker:undefined}
@@ -366,12 +396,14 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  />:task?<section><div className="title"><div><h1>{task.label}</h1><p>{task.description}</p></div>
  {(project||behavior)&&<button className="light ml-auto" onClick={()=>open('证据中心')}><Download/>导出证据</button>}
  <button className="solid" disabled={!!importProgress} onClick={()=>void startImport()}><Play/>{importProgress||(project||behavior?'重新检测':'开始检测')}</button></div>
+ {awaitingAccess&&<AccessForm onFinish={finishAccess}/>}
  {importError&&<p role="alert">{importError}</p>}
- <article><h2><Activity/>本次检测<small>{importProgress||(project||behavior?'已完成':'已导入 · 待检测')}</small></h2><div className="body" aria-live="polite">
- {behavior?<BehaviorResults result={behavior}/>:project?<ProjectResult project={project}/>:<p>{importProgress||'输入已准备好。点击「开始检测」后生成本次结果。'}</p>}</div></article>
+ <article><h2><Activity/>本次检测<small>{awaitingAccess?'等待访问验证':importProgress||(project||behavior?'已完成':'已导入 · 待检测')}</small></h2><div className="body" aria-live="polite">
+ {behavior?<BehaviorResults result={behavior}/>:project?<ProjectResult project={project}/>:<p>{awaitingAccess?'验证通过后开始比较。':importProgress||'输入已准备好。点击「开始检测」后生成本次结果。'}</p>}</div></article>
  </section>:<section className="dashboard"><div className="title"><div><h1>智能工作台</h1><p>{exhibitionMode?'已完成的真实云端任务 · 固定展示':live?'AgentArts · 隔离样例自动验证，完成后读取审计结果':'华为云 OBS · 贵阳一 · 历史回执（北京时间）'}</p></div>
  <button className="light ml-auto" onClick={()=>open('证据中心')}><Download/>导出证据</button>
  <button className="solid" disabled={!!busy||!!data.progress} onClick={()=>live&&!exhibitionMode?send():open('执行记录')}>{live?<Play/>:<Layers/>}{data.progress||busy||(exhibitionMode?'查看已发布记录':live?'开始检测':'查看全部回执')}</button></div>
+ {awaitingAccess&&<AccessForm onFinish={finishAccess}/>}
  {(problem||data.syncError||data.mcpRestoreError)&&<p role="alert">{problem||data.syncError||data.mcpRestoreError}</p>}
  {historicalCloudResult&&live&&<p>当前展示已发布的真实云端回执。开始检测后将生成新的任务。</p>}
  <article><h2><Activity/>{live?'迁移验证流程':'历史证据关联'} <small>{live?'AgentArts MCP':'OBS 历史回放'}</small><button className="ml-auto" onClick={()=>open('证据中心')}>查看原文<ChevronRight/></button></h2>

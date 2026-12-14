@@ -324,3 +324,9 @@ aside > label { font-size: .98rem; }
   .result-split { grid-template-columns: minmax(0, 1fr); }
   .result-workspace .title { flex-wrap: wrap; }
 }
+
+.access-form { display: grid; gap: .65rem; align-self: start; width: min(100%, 42rem); padding: .8rem 1rem; border: 1px solid var(--edge); border-left: 3px solid var(--accent); border-radius: .65rem; background: var(--card); }
+.access-form p { font-size: .9rem; }
+.access-input { display: flex; flex-wrap: wrap; gap: .5rem; }
+.access-input input { flex: 1 1 12rem; min-width: 0; padding: .55rem .7rem; border: 1px solid #9ab3ad; border-radius: .45rem; }
+.access-input button { padding-block: .45rem; }
