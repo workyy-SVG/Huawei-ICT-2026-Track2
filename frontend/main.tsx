@@ -13,15 +13,17 @@ const icons=[ArrowDownRight,Power,FolderSearch,FileX,CheckCircle2]
 type Vote={model:string,status:string,verdict:string,responseHash?:string,httpStatus?:number}
 type Receipt={time:string,id:string,verified:boolean,sha256:string,evidence?:{effectiveSeverity:number|null,ignored:boolean,probeExit:number},result:{status:string,http?:number,observed?:string,decision?:string,judgments?:Vote[]}}
 type Run={reviewId?:string,reviewError?:string,time:string,scenario:string,task_id:string,steps:{level:number|string|null,ignored:boolean,passed:boolean,probeExit:number,diagnosis:string,run_id:string}[],audited:boolean,status:string,workflow:string,patch_ids:string[]}
-type Data={mcpRestoreError?:string,obsConnected?:boolean,progress?:string,syncError?:string,history:Receipt[],configured:boolean,connected:boolean,runs:Run[]}
+type Data={publicMode?:boolean,mcpRestoreError?:string,obsConnected?:boolean,progress?:string,syncError?:string,history:Receipt[],configured:boolean,connected:boolean,runs:Run[]}
 const idxOf=(r:Receipt)=>!r.verified||!r.evidence?-1:r.evidence.ignored?3:r.evidence.effectiveSeverity===null?2:[1,0,4][r.evidence.effectiveSeverity]
 const titleOf=(s?:string)=>s==='none'?'无差异':cases.find(c=>c[4]===s)?.[0]||s||'无判断'
 const level=(n:number|string|null,ignored:boolean)=>ignored?'文件忽略':n===null?'未匹配':typeof n==='string'?n:['off','warn','error'][n]??'未知'
 const state=(r:Receipt)=>!r.verified?'摘要未核实':r.result.http?'HTTP '+r.result.http:r.result.status==='received'?'收到判断':r.result.status==='runtime_error'?'运行时异常':'复核失败'
 const fmt=(s:string)=>new Date(s).toLocaleString('zh-CN',{hour12:false})
 async function api(action:string,body?:object){
- const response=await fetch('/api/'+action,body?{method:'POST',headers:{'X-Sentinel':'local','Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+ const headers={'X-Sentinel':'local','Content-Type':'application/json','X-Sentinel-Access':sessionStorage.getItem('sentinel-access')||''}
+ const response=await fetch('/api/'+action,body?{method:'POST',headers,body:JSON.stringify(body)}:{headers})
  const v=await response.json()
+ if(response.status===401)sessionStorage.removeItem('sentinel-access')
  if(!response.ok)throw Error(v.error||'服务请求失败')
  return v
 }
@@ -54,8 +56,13 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  const colors=['#08796c','#ef8852']
  async function send(connect=false){
  if(busy)return
- if(!connect&&!data.connected){open('连接 MCP');return}
- if(!connect&&!data.obsConnected){open('连接 OBS');return}
+ if(!connect&&!data.connected){if(data.publicMode)error('云端 MCP 尚未就绪');else open('连接 MCP');return}
+ if(!connect&&!data.obsConnected){if(data.publicMode)error('云端 OBS 尚未就绪');else open('连接 OBS');return}
+ if(!connect&&data.publicMode&&!sessionStorage.getItem('sentinel-access')){
+  const code=window.prompt('输入检测访问码')
+  if(!code)return
+  sessionStorage.setItem('sentinel-access',code)
+ }
  wait(connect?'验证连接中':'等待 MCP 检测和审计');error('')
  try{
  if(connect){filterBy(-1);const k=key.current?.value||'';if(key.current)key.current.value='';await api('connect',{key:k,remember:rememberMcp.current?.checked===true});dialog.current?.close();mode(true)}
@@ -98,7 +105,7 @@ const rows=data.history.filter(r=>idxOf(r)===idx&&(filter<0||Number(r.result.sta
  <button onClick={()=>open('帮助中心')}><BookOpen/>帮助中心</button></aside>
  <main><header><GitBranch/> eslint-demo <ChevronRight/> <span>ESLint 8 → 9</span>
  <div className="modes ml-auto">{['OBS 历史回放','MCP 实时检测'].map((t,i)=><button key={t} disabled={!!busy} aria-pressed={live===!!i} onClick={()=>{filterBy(-1);mode(!!i);choose('');error('')}}>{t}</button>)}</div>
- <button onClick={()=>open('连接 OBS')}><small>{data.obsConnected?'OBS 已连接':'连接 OBS'}</small></button><button onClick={()=>open('连接 MCP')}><small>{data.connected?'MCP 已验证':'连接 MCP'}</small></button><a href="https://github.com/workyy-SVG/Huawei-ICT-2026-Track2/tree/sentinel-v4-mcp" target="_blank" rel="noreferrer"><Github/>GitHub</a></header>
+ <button disabled={data.publicMode} onClick={()=>open('连接 OBS')}><small>{data.obsConnected?'OBS 已连接':'连接 OBS'}</small></button><button disabled={data.publicMode} onClick={()=>open('连接 MCP')}><small>{data.connected?'MCP 已验证':'连接 MCP'}</small></button><a href="https://github.com/workyy-SVG/Huawei-ICT-2026-Track2/tree/sentinel-v4-mcp" target="_blank" rel="noreferrer"><Github/>GitHub</a></header>
  <section><div className="title"><div><h1>智能工作台</h1><p>{live?'AgentArts · 隔离样例自动验证，完成后读取审计结果':'华为云 OBS · 贵阳一 · 历史回执（北京时间）'}</p></div>
  <button className="light ml-auto" onClick={()=>open('证据中心')}><Download/>导出证据</button>
  <button className="solid" disabled={!!busy} onClick={()=>live?send():open('执行记录')}>{live?<Play/>:<Layers/>}{data.progress||busy||(live?'开始检测':'查看全部回执')}</button></div>

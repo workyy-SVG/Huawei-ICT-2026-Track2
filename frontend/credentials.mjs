@@ -3,7 +3,7 @@ import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:f
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 
-const directory=join(process.env.LOCALAPPDATA,'UpgradeSentinel','credentials')
+const directory=join(process.env.LOCALAPPDATA||'','UpgradeSentinel','credentials')
 const operations={
  encrypt:"$s=ConvertTo-SecureString ([Console]::In.ReadToEnd()) -AsPlainText -Force; [Console]::Write((ConvertFrom-SecureString $s))",
  decrypt:"$s=ConvertTo-SecureString ([Console]::In.ReadToEnd()); $p=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); try{[Console]::Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($p))}finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p)}"

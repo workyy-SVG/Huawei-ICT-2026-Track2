@@ -1,7 +1,7 @@
 import {loadCredential,saveCredential} from './credentials.mjs'
 import {obsClient,collect,review} from './obs.mjs'
 import Fastify from 'fastify'
-import {randomUUID,createHash} from 'node:crypto'
+import {randomUUID,createHash,timingSafeEqual} from 'node:crypto'
 import {readFileSync,existsSync,mkdirSync,writeFileSync,readdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
@@ -60,10 +60,21 @@ function session(){
  }
 }
 const app=Fastify({logger:false,bodyLimit:4096})
-const port=17846,host='127.0.0.1:'+port
+const port=Number(process.env.PORT||17846)
+const publicOrigin=process.env.SENTINEL_PUBLIC_ORIGIN
+const publicMode=Boolean(publicOrigin)
+const accessCode=process.env.SENTINEL_ACCESS_CODE
+if(publicMode&&(!/^https:\/\/[^/]+$/.test(publicOrigin)||!accessCode||accessCode.length<16))
+ throw Error('Configure an HTTPS public origin and an access code of at least 16 characters')
+const origin=publicOrigin||'http://127.0.0.1:'+port
+const host=new URL(origin).host
+const hash=value=>createHash('sha256').update(value).digest()
+const authorized=req=>!publicMode||timingSafeEqual(hash(String(req.headers['x-sentinel-access']||'')),hash(accessCode))
 app.addHook('onRequest',async(req,res)=>{
  res.header('Cache-Control','no-store').header('X-Frame-Options','DENY').header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
- if(req.headers.host!==host||req.method==='POST'&&(req.headers.origin!=='http://'+host||req.headers['x-sentinel']!=='local'))return res.code(403).send({})
+ if(publicMode&&req.method==='POST'&&!authorized(req))return res.code(401).send({error:'请输入有效的检测访问码'})
+ if(publicMode&&req.method==='POST'&&req.url!=='/api/run')return res.code(404).send({})
+ if(req.headers.host!==host||req.method==='POST'&&(req.headers.origin!==origin||req.headers['x-sentinel']!=='local'))return res.code(403).send({})
 })
 app.get('/',async(_,res)=>res.type('text/html').send(readFileSync(join(root,'dist/index.html'))))
 let busy=false,connected=false,obs,progress='',syncError='',syncing=false
@@ -94,7 +105,7 @@ app.post('/api/obs',async(req,res)=>{
  return {connected:true}
  }catch{return res.code(502).send({error:'OBS 连接失败，请检查临时凭据及桶权限'})}
 })
-app.get('/api/data',async()=>({history:history(),configured:!!key,connected,obsConnected:!!obs,progress,syncError,mcpRestoreError,runs:readdirSync(dir).filter(n=>n.endsWith('.run')).map(n=>read(join(dir,n))).sort((a,b)=>b.time.localeCompare(a.time))}))
+app.get('/api/data',async req=>({publicMode,history:authorized(req)?history():[],configured:!!key,connected,obsConnected:!!obs,progress,syncError,mcpRestoreError,runs:!authorized(req)?[]:readdirSync(dir).filter(n=>n.endsWith('.run')).map(n=>read(join(dir,n))).sort((a,b)=>b.time.localeCompare(a.time))}))
 app.post('/api/:action',async(req,res)=>{
  if(busy)return res.code(409).send({error:'任务执行中'})
  busy=true
@@ -137,9 +148,9 @@ app.post('/api/:action',async(req,res)=>{
 })
 async function restoreObs(){
  try{
-  const saved=loadCredential('obs')
-  if(!saved)return
-  const candidate=obsClient(saved.ak,saved.sk,'')
+  const saved=publicMode?{ak:process.env.SENTINEL_OBS_AK,sk:process.env.SENTINEL_OBS_SK,token:process.env.SENTINEL_OBS_TOKEN}:loadCredential('obs')
+  if(!saved?.ak||!saved.sk)return
+  const candidate=obsClient(saved.ak,saved.sk,saved.token||'')
   await candidate('listObjects',{Prefix:'outbox/',MaxKeys:1})
   obs=candidate
   await sync()
@@ -147,7 +158,7 @@ async function restoreObs(){
 }
 async function restoreMcp(){
  try{
-  if(!key)key=loadCredential('mcp')?.key||''
+  if(!key&&!publicMode)key=loadCredential('mcp')?.key||''
   if(!key)return
   const {tools}=await session()('tools/list',{})
   connected=['verify_migration','audit_runs'].every(name=>tools.some(tool=>tool.name===name))
